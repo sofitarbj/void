@@ -17,121 +17,79 @@ import { ChatMode } from '../../common/voidSettingsTypes.js'
 export const extractReasoningWrapper = (
 	onText: OnText, onFinalMessage: OnFinalMessage, thinkTags: [string, string]
 ): { newOnText: OnText, newOnFinalMessage: OnFinalMessage } => {
-	let latestAddIdx = 0 // exclusive index in fullText_
-	let foundTag1 = false
-	let foundTag2 = false
+	const [openTag, closeTag] = thinkTags
+	if (!openTag || !closeTag) throw new Error(`thinkTags must not be empty if provided. Got ${JSON.stringify(thinkTags)}.`)
 
-	let fullTextSoFar = ''
-	let fullReasoningSoFar = ''
+	const splitReasoning = (rawFullText: string, externalReasoning: string, isFinal: boolean): { fullText: string, fullReasoning: string, holdForPartialTag: boolean } => {
+		let fullText = ''
+		let extractedReasoning = ''
+		let cursor = 0
+		let inThink = false
 
-
-	if (!thinkTags[0] || !thinkTags[1]) throw new Error(`thinkTags must not be empty if provided. Got ${JSON.stringify(thinkTags)}.`)
-
-	let onText_ = onText
-	onText = (params) => {
-		onText_(params)
-	}
-
-	const newOnText: OnText = ({ fullText: fullText_, ...p }) => {
-
-		// until found the first think tag, keep adding to fullText
-		if (!foundTag1) {
-			const endsWithTag1 = endsWithAnyPrefixOf(fullText_, thinkTags[0])
-			if (endsWithTag1) {
-				// console.log('endswith1', { fullTextSoFar, fullReasoningSoFar, fullText_ })
-				// wait until we get the full tag or know more
-				return
-			}
-			// if found the first tag
-			const tag1Index = fullText_.indexOf(thinkTags[0])
-			if (tag1Index !== -1) {
-				// console.log('tag1Index !==1', { tag1Index, fullTextSoFar, fullReasoningSoFar, thinkTags, fullText_ })
-				foundTag1 = true
-				// Add text before the tag to fullTextSoFar
-				fullTextSoFar += fullText_.substring(0, tag1Index)
-				// Update latestAddIdx to after the first tag
-				latestAddIdx = tag1Index + thinkTags[0].length
-				onText({ ...p, fullText: fullTextSoFar, fullReasoning: fullReasoningSoFar })
-				return
-			}
-
-			// console.log('adding to text A', { fullTextSoFar, fullReasoningSoFar })
-			// add the text to fullText
-			fullTextSoFar = fullText_
-			latestAddIdx = fullText_.length
-			onText({ ...p, fullText: fullTextSoFar, fullReasoning: fullReasoningSoFar })
-			return
+		// If the model emitted a closing </think> before any opening <think> (e.g. prompt prefilled <think>),
+		// treat everything before that first </think> as reasoning so it never leaks into the answer.
+		const firstOpen = rawFullText.indexOf(openTag)
+		const firstClose = rawFullText.indexOf(closeTag)
+		if (firstClose !== -1 && (firstOpen === -1 || firstClose < firstOpen)) {
+			extractedReasoning += rawFullText.slice(0, firstClose)
+			cursor = firstClose + closeTag.length
 		}
 
-		// at this point, we found <tag1>
-
-		// until found the second think tag, keep adding to fullReasoning
-		if (!foundTag2) {
-			const endsWithTag2 = endsWithAnyPrefixOf(fullText_, thinkTags[1])
-			if (endsWithTag2 && endsWithTag2 !== thinkTags[1]) { // if ends with any partial part (full is fine)
-				// console.log('endsWith2', { fullTextSoFar, fullReasoningSoFar })
-				// wait until we get the full tag or know more
-				return
+		while (cursor < rawFullText.length) {
+			if (!inThink) {
+				const openIdx = rawFullText.indexOf(openTag, cursor)
+				if (openIdx === -1) {
+					const rest = rawFullText.slice(cursor)
+					if (!isFinal && endsWithAnyPrefixOf(rest, openTag)) {
+						return { fullText: fullText + rest, fullReasoning: externalReasoning || extractedReasoning, holdForPartialTag: true }
+					}
+					// Avoid flashing pre-close reasoning if the stream starts without <think> and hasn't emitted </think> yet,
+					// or if a partial </think> is at the end.
+					if (!isFinal && endsWithAnyPrefixOf(rest, closeTag)) {
+						return { fullText: fullText + rest, fullReasoning: externalReasoning || extractedReasoning, holdForPartialTag: true }
+					}
+					fullText += rest
+					break
+				}
+				fullText += rawFullText.slice(cursor, openIdx)
+				cursor = openIdx + openTag.length
+				inThink = true
 			}
-
-			// if found the second tag
-			const tag2Index = fullText_.indexOf(thinkTags[1], latestAddIdx)
-			if (tag2Index !== -1) {
-				// console.log('tag2Index !== -1', { fullTextSoFar, fullReasoningSoFar })
-				foundTag2 = true
-				// Add everything between first and second tag to reasoning
-				fullReasoningSoFar += fullText_.substring(latestAddIdx, tag2Index)
-				// Update latestAddIdx to after the second tag
-				latestAddIdx = tag2Index + thinkTags[1].length
-				onText({ ...p, fullText: fullTextSoFar, fullReasoning: fullReasoningSoFar })
-				return
+			else {
+				const closeIdx = rawFullText.indexOf(closeTag, cursor)
+				if (closeIdx === -1) {
+					const rest = rawFullText.slice(cursor)
+					if (!isFinal) {
+						const partialClose = endsWithAnyPrefixOf(rest, closeTag)
+						if (partialClose && partialClose !== closeTag) {
+							extractedReasoning += rest.slice(0, rest.length - partialClose.length)
+							return { fullText, fullReasoning: externalReasoning || extractedReasoning, holdForPartialTag: true }
+						}
+					}
+					extractedReasoning += rest
+					break
+				}
+				extractedReasoning += rawFullText.slice(cursor, closeIdx)
+				cursor = closeIdx + closeTag.length
+				inThink = false
 			}
-
-			// add the text to fullReasoning (content after first tag but before second tag)
-			// console.log('adding to text B', { fullTextSoFar, fullReasoningSoFar })
-
-			// If we have more text than we've processed, add it to reasoning
-			if (fullText_.length > latestAddIdx) {
-				fullReasoningSoFar += fullText_.substring(latestAddIdx)
-				latestAddIdx = fullText_.length
-			}
-
-			onText({ ...p, fullText: fullTextSoFar, fullReasoning: fullReasoningSoFar })
-			return
 		}
 
-		// at this point, we found <tag2> - content after the second tag is normal text
-		// console.log('adding to text C', { fullTextSoFar, fullReasoningSoFar })
+		const fullReasoning = externalReasoning && extractedReasoning
+			? `${externalReasoning}\n${extractedReasoning}`
+			: (externalReasoning || extractedReasoning)
 
-		// Add any new text after the closing tag to fullTextSoFar
-		if (fullText_.length > latestAddIdx) {
-			fullTextSoFar += fullText_.substring(latestAddIdx)
-			latestAddIdx = fullText_.length
-		}
-
-		onText({ ...p, fullText: fullTextSoFar, fullReasoning: fullReasoningSoFar })
+		return { fullText, fullReasoning, holdForPartialTag: false }
 	}
 
-
-	const getOnFinalMessageParams = () => {
-		const fullText_ = fullTextSoFar
-		const tag1Idx = fullText_.indexOf(thinkTags[0])
-		const tag2Idx = fullText_.indexOf(thinkTags[1])
-		if (tag1Idx === -1) return { fullText: fullText_, fullReasoning: '' } // never started reasoning
-		if (tag2Idx === -1) return { fullText: '', fullReasoning: fullText_ } // never stopped reasoning
-
-		const fullReasoning = fullText_.substring(tag1Idx + thinkTags[0].length, tag2Idx)
-		const fullText = fullText_.substring(0, tag1Idx) + fullText_.substring(tag2Idx + thinkTags[1].length, Infinity)
-
-		return { fullText, fullReasoning }
+	const newOnText: OnText = ({ fullText: rawFullText, fullReasoning: externalReasoning, ...p }) => {
+		const { fullText, fullReasoning, holdForPartialTag } = splitReasoning(rawFullText, externalReasoning, false)
+		if (holdForPartialTag) return
+		onText({ ...p, fullText, fullReasoning })
 	}
 
-	const newOnFinalMessage: OnFinalMessage = (params) => {
-
-		// treat like just got text before calling onFinalMessage (or else we sometimes miss the final chunk that's new to finalMessage)
-		newOnText({ ...params })
-
-		const { fullText, fullReasoning } = getOnFinalMessageParams()
+	const newOnFinalMessage: OnFinalMessage = ({ fullText: rawFullText, fullReasoning: externalReasoning, ...params }) => {
+		const { fullText, fullReasoning } = splitReasoning(rawFullText, externalReasoning, true)
 		onFinalMessage({ ...params, fullText, fullReasoning })
 	}
 

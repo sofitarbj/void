@@ -211,7 +211,7 @@ const StepProviders: React.FC<StepProvidersProps> = ({ onBack, onNext, onClose }
 	const voidSettingsState = useSettingsState();
 
 	const [activeTab, setActiveTab] = useState<ProviderClassTab>('free');
-	const [activeConnector, setActiveConnector] = useState<ProviderName>('openRouter');
+	const [activeConnector, setActiveConnector] = useState<ProviderName>('codeen');
 	const [apiKeyInput, setApiKeyInput] = useState<string>('');
 	const [isPasswordVisible, setIsPasswordVisible] = useState<boolean>(false);
 	const [verifyStatus, setVerifyStatus] = useState<string | null>(null);
@@ -263,7 +263,7 @@ const StepProviders: React.FC<StepProvidersProps> = ({ onBack, onNext, onClose }
 						type="button"
 						onClick={() => {
 							setActiveTab('free');
-							setActiveConnector('openRouter');
+							setActiveConnector('codeen');
 						}}
 						className={`w-full text-left p-3 rounded-none flex items-start space-x-3 transition-colors cursor-pointer border ${
 							activeTab === 'free'
@@ -276,7 +276,7 @@ const StepProviders: React.FC<StepProvidersProps> = ({ onBack, onNext, onClose }
 								<span className="text-xs font-semibold text-text-primary">Free &amp; Community</span>
 								<span className="w-1.5 h-1.5 rounded-none bg-primary" />
 							</div>
-							<p className="text-[11px] text-text-muted line-clamp-1 mt-0.5">Instant OpenRouter &amp; Google tiers</p>
+							<p className="text-[11px] text-text-muted line-clamp-1 mt-0.5">Codeen Gateway, OpenRouter &amp; Google</p>
 						</div>
 					</button>
 
@@ -358,6 +358,21 @@ const StepProviders: React.FC<StepProvidersProps> = ({ onBack, onNext, onClose }
 								<div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
 									{activeTab === 'free' && (
 										<>
+											{/* Codeen Gateway */}
+											<div
+												onClick={() => setActiveConnector('codeen')}
+												className={`bg-surface-elevated p-3.5 rounded-none flex flex-col justify-between hover:bg-surface-hover transition-all cursor-pointer border ${
+													activeConnector === 'codeen'
+														? 'border-primary ring-1 ring-primary/30'
+														: 'border-white/5'
+												}`}
+											>
+												<h4 className="text-xs font-semibold text-text-primary">Codeen Gateway</h4>
+												<p className="font-mono text-[10px] text-text-muted mt-1 leading-relaxed">
+													codeen-coder, codeen-free, auto
+												</p>
+											</div>
+
 											{/* OpenRouter Free */}
 											<div
 												onClick={() => setActiveConnector('openRouter')}
@@ -481,6 +496,11 @@ const StepProviders: React.FC<StepProvidersProps> = ({ onBack, onNext, onClose }
 									<label className="font-mono text-[11px] text-text-secondary uppercase tracking-wider flex items-center gap-1.5">
 										<span>Authentication Token ({activeConnector})</span>
 									</label>
+									{activeConnector === 'codeen' && (
+										<span className="font-mono text-[10px] text-primary">
+											{voidSettingsState.settingsOfProvider.codeen?.endpoint || 'https://api-codeen.peyonpeu.com/v1'}
+										</span>
+									)}
 									{activeConnector === 'openRouter' && (
 										<a
 											href="https://openrouter.ai/keys"

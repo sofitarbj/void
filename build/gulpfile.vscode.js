@@ -366,6 +366,7 @@ function packageTask(platform, arch, sourceFolderName, destinationFolderName, op
 				'resources/win32/vue.ico',
 				'resources/win32/xml.ico',
 				'resources/win32/yaml.ico',
+				'resources/win32/code.ico',
 				'resources/win32/code_70x70.png',
 				'resources/win32/code_150x150.png'
 			], { base: '.' }));
@@ -448,6 +449,13 @@ function patchWin32DependenciesTask(destinationFolderName) {
 		const packageJson = JSON.parse(await fs.promises.readFile(path.join(cwd, 'resources', 'app', 'package.json'), 'utf8'));
 		const product = JSON.parse(await fs.promises.readFile(path.join(cwd, 'resources', 'app', 'product.json'), 'utf8'));
 		const baseVersion = packageJson.version.replace(/-.*$/, '');
+
+		const exePath = path.join(cwd, `${product.nameShort}.exe`);
+		if (fs.existsSync(exePath)) {
+			await rcedit(exePath, {
+				icon: path.join(root, 'resources', 'win32', 'code.ico'),
+			});
+		}
 
 		await Promise.all(deps.map(async dep => {
 			const basename = path.basename(dep);

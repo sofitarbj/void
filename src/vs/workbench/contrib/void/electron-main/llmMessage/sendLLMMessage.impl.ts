@@ -97,7 +97,18 @@ const newOpenAICompatibleSDK = async ({ settingsOfProvider, providerName, includ
 		dangerouslyAllowBrowser: true,
 		...includeInPayload,
 	}
-	if (providerName === 'openAI') {
+	if (providerName === 'codeen') {
+		const thisConfig = settingsOfProvider[providerName]
+		const baseURL = (thisConfig.endpoint || defaultProviderSettings.codeen.endpoint)
+			.replace(/\/chat\/completions\/?$/i, '')
+			.replace(/\/+$/, '')
+		return new OpenAI({
+			baseURL,
+			apiKey: thisConfig.apiKey || 'noop',
+			...commonPayloadOpts,
+		})
+	}
+	else if (providerName === 'openAI') {
 		const thisConfig = settingsOfProvider[providerName]
 		return new OpenAI({ apiKey: thisConfig.apiKey, ...commonPayloadOpts })
 	}
@@ -267,8 +278,12 @@ const openAITools = (chatMode: ChatMode | null, mcpTools: InternalToolInfo[] | u
 
 // convert LLM tool call to our tool format
 const rawToolCallObjOfParamsStr = (name: string, toolParamsStr: string, id: string, thoughtSignature?: string): RawToolCallObj | null => {
+	if (!name) return null
 	let input: unknown
-	try { input = JSON.parse(toolParamsStr) }
+	try {
+		const trimmed = toolParamsStr.trim()
+		input = trimmed ? JSON.parse(trimmed) : {}
+	}
 	catch (e) { return null }
 
 	if (input === null) return null
@@ -315,7 +330,10 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 	// tools
 	const potentialTools = openAITools(chatMode, mcpTools)
 	const nativeToolsObj = potentialTools && specialToolFormat === 'openai-style' ?
-		{ tools: potentialTools } as const
+		{
+			tools: potentialTools,
+			...(providerName === 'codeen' ? { parallel_tool_calls: false } : {}),
+		} as const
 		: {}
 
 	// instance
@@ -370,7 +388,7 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 				// tool call
 				for (const tool of chunk.choices[0]?.delta?.tool_calls ?? []) {
 					const index = tool.index
-					if (index !== 0) continue
+					if (index !== undefined && index !== 0) continue
 
 					toolName += tool.function?.name ?? ''
 					toolParamsStr += tool.function?.arguments ?? '';
@@ -380,9 +398,10 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 
 				// reasoning
 				let newReasoning = ''
-				if (nameOfReasoningFieldInDelta) {
+				const reasoningField = nameOfReasoningFieldInDelta || (providerName === 'codeen' ? 'reasoning_content' : undefined)
+				if (reasoningField) {
 					// @ts-ignore
-					newReasoning = (chunk.choices[0]?.delta?.[nameOfReasoningFieldInDelta] || '') + ''
+					newReasoning = (chunk.choices[0]?.delta?.[reasoningField] || '') + ''
 					fullReasoningSoFar += newReasoning
 				}
 
@@ -399,7 +418,7 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 				onError({ message: 'Void: Response from model was empty.', fullError: null })
 			}
 			else {
-				const toolCall = rawToolCallObjOfParamsStr(toolName, toolParamsStr, toolId)
+				const toolCall = rawToolCallObjOfParamsStr(toolName, toolParamsStr, toolId || generateUuid())
 				const toolCallObj = toolCall ? { toolCall } : {}
 				onFinalMessage({ fullText: fullTextSoFar, fullReasoning: fullReasoningSoFar, anthropicReasoning: null, ...toolCallObj });
 			}
@@ -906,6 +925,11 @@ type CallFnOfProvider = {
 }
 
 export const sendLLMMessageToProviderImplementation = {
+	codeen: {
+		sendChat: (params) => _sendOpenAICompatibleChat(params),
+		sendFIM: null,
+		list: (params) => _openaiCompatibleList(params),
+	},
 	anthropic: {
 		sendChat: sendAnthropicChat,
 		sendFIM: null,

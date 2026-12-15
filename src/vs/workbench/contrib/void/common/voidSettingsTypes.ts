@@ -65,7 +65,10 @@ type DisplayInfoForProviderName = {
 }
 
 export const displayInfoOfProviderName = (providerName: ProviderName): DisplayInfoForProviderName => {
-	if (providerName === 'anthropic') {
+	if (providerName === 'codeen') {
+		return { title: 'Codeen', }
+	}
+	else if (providerName === 'anthropic') {
 		return { title: 'Anthropic', }
 	}
 	else if (providerName === 'openAI') {
@@ -125,6 +128,7 @@ export const displayInfoOfProviderName = (providerName: ProviderName): DisplayIn
 
 export const subTextMdOfProviderName = (providerName: ProviderName): string => {
 
+	if (providerName === 'codeen') return 'Codeen AI Gateway (`https://api-codeen.peyonpeu.com/v1`). OpenAI-compatible `/chat/completions` endpoint with `codeen-coder`, `codeen-free`, and `auto`.'
 	if (providerName === 'anthropic') return 'Get your [API Key here](https://console.anthropic.com/settings/keys).'
 	if (providerName === 'openAI') return 'Get your [API Key here](https://platform.openai.com/api-keys).'
 	if (providerName === 'deepseek') return 'Get your [API Key here](https://platform.deepseek.com/api_keys).'
@@ -159,7 +163,8 @@ export const displayInfoOfSettingName = (providerName: ProviderName, settingName
 
 			// **Please follow this convention**:
 			// The word "key..." here is a placeholder for the hash. For example, sk-ant-key... means the key will look like sk-ant-abcdefg123...
-			placeholder: providerName === 'anthropic' ? 'sk-ant-key...' : // sk-ant-api03-key
+			placeholder: providerName === 'codeen' ? 'sk-codeen-...' :
+				providerName === 'anthropic' ? 'sk-ant-key...' : // sk-ant-api03-key
 				providerName === 'openAI' ? 'sk-proj-key...' :
 					providerName === 'deepseek' ? 'sk-key...' :
 						providerName === 'openRouter' ? 'sk-or-key...' : // sk-or-v1-key
@@ -178,7 +183,8 @@ export const displayInfoOfSettingName = (providerName: ProviderName, settingName
 	}
 	else if (settingName === 'endpoint') {
 		return {
-			title: providerName === 'ollama' ? 'Endpoint' :
+			title: providerName === 'codeen' ? 'Gateway URL' :
+				providerName === 'ollama' ? 'Endpoint' :
 				providerName === 'vLLM' ? 'Endpoint' :
 					providerName === 'lmStudio' ? 'Endpoint' :
 						providerName === 'mlx' ? 'Endpoint' :
@@ -190,7 +196,8 @@ export const displayInfoOfSettingName = (providerName: ProviderName, settingName
 										providerName === 'awsBedrock' ? 'Endpoint' :
 												'(never)',
 
-			placeholder: providerName === 'ollama' ? defaultProviderSettings.ollama.endpoint
+			placeholder: providerName === 'codeen' ? defaultProviderSettings.codeen.endpoint
+				: providerName === 'ollama' ? defaultProviderSettings.ollama.endpoint
 				: providerName === 'vLLM' ? defaultProviderSettings.vLLM.endpoint
 					: providerName === 'openAICompatible' ? 'https://my-website.com/v1'
 						: providerName === 'lmStudio' ? defaultProviderSettings.lmStudio.endpoint
@@ -275,6 +282,12 @@ const modelInfoOfDefaultModelNames = (defaultModelNames: string[]): { models: Vo
 
 // used when waiting and for a type reference
 export const defaultSettingsOfProvider: SettingsOfProvider = {
+	codeen: {
+		...defaultCustomSettings,
+		...defaultProviderSettings.codeen,
+		...modelInfoOfDefaultModelNames(defaultModelsOfProvider.codeen),
+		_didFillInProviderSettings: undefined,
+	},
 	anthropic: {
 		...defaultCustomSettings,
 		...defaultProviderSettings.anthropic,

@@ -10,6 +10,10 @@ import { FeatureName, ModelSelectionOptions, OverridesOfModel, ProviderName } fr
 
 
 export const defaultProviderSettings = {
+	codeen: {
+		endpoint: 'https://api-codeen.peyonpeu.com/v1',
+		apiKey: 'sk-codeen-3e9351f34cabdb5a9f53ddb615c7ff4acfc9d251eb1529f32e6428a414916a84',
+	},
 	anthropic: {
 		apiKey: '',
 	},
@@ -78,6 +82,11 @@ export const defaultProviderSettings = {
 
 
 export const defaultModelsOfProvider = {
+	codeen: [ // Codeen AI Gateway (codeen-llm-router)
+		'codeen-coder',
+		'codeen-free',
+		'auto',
+	],
 	openAI: [ // https://platform.openai.com/docs/models
 		'gpt-5.6', // alias → gpt-5.6-sol
 		'gpt-5.6-terra',
@@ -1643,6 +1652,71 @@ const ollamaSettings: VoidStaticProviderInfo = {
 	},
 }
 
+const codeenModelOptions = {
+	'codeen-coder': {
+		contextWindow: 12_288,
+		reservedOutputTokenSpace: 4_096,
+		cost: { input: 0, output: 0 },
+		downloadable: false,
+		supportsFIM: false,
+		supportsSystemMessage: 'system-role',
+		specialToolFormat: 'openai-style',
+		reasoningCapabilities: { supportsReasoning: true, canTurnOffReasoning: true, canIOReasoning: true, openSourceThinkTags: ['<think>', '</think>'] },
+	},
+	'codeen-free': {
+		contextWindow: 32_768,
+		reservedOutputTokenSpace: 4_096,
+		cost: { input: 0, output: 0 },
+		downloadable: false,
+		supportsFIM: false,
+		supportsSystemMessage: 'system-role',
+		specialToolFormat: 'openai-style',
+		reasoningCapabilities: { supportsReasoning: true, canTurnOffReasoning: false, canIOReasoning: true, openSourceThinkTags: ['<think>', '</think>'] },
+	},
+	'auto': {
+		contextWindow: 12_288,
+		reservedOutputTokenSpace: 4_096,
+		cost: { input: 0, output: 0 },
+		downloadable: false,
+		supportsFIM: false,
+		supportsSystemMessage: 'system-role',
+		specialToolFormat: 'openai-style',
+		reasoningCapabilities: { supportsReasoning: true, canTurnOffReasoning: true, canIOReasoning: true, openSourceThinkTags: ['<think>', '</think>'] },
+	},
+} as const satisfies { [s: string]: VoidStaticModelInfo }
+
+const codeenSettings: VoidStaticProviderInfo = {
+	modelOptions: codeenModelOptions,
+	modelOptionsFallback: (modelName) => {
+		const res = extensiveModelOptionsFallback(modelName)
+		if (res) {
+			if (res.specialToolFormat === 'gemini-style') {
+				res.specialToolFormat = 'openai-style'
+			}
+			if (res.supportsSystemMessage && !res.specialToolFormat) {
+				res.specialToolFormat = 'openai-style'
+			}
+			return res
+		}
+		return {
+			modelName,
+			recognizedModelName: modelName,
+			contextWindow: 128_000,
+			reservedOutputTokenSpace: 8_192,
+			cost: { input: 0, output: 0 },
+			downloadable: false,
+			supportsFIM: false,
+			supportsSystemMessage: 'system-role',
+			specialToolFormat: 'openai-style',
+			reasoningCapabilities: false,
+		}
+	},
+	providerReasoningIOSettings: {
+		input: { includeInPayload: openAICompatIncludeInPayloadReasoning },
+		output: { needsManualParse: true },
+	},
+}
+
 const openaiCompatible: VoidStaticProviderInfo = {
 	modelOptionsFallback: (modelName) => extensiveModelOptionsFallback(modelName),
 	modelOptions: {},
@@ -1821,6 +1895,7 @@ const openRouterSettings: VoidStaticProviderInfo = {
 // ---------------- model settings of everything above ----------------
 
 const modelSettingsOfProvider: { [providerName in ProviderName]: VoidStaticProviderInfo } = {
+	codeen: codeenSettings,
 	openAI: openAISettings,
 	anthropic: anthropicSettings,
 	xAI: xAISettings,

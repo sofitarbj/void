@@ -151,7 +151,14 @@ const _validatedModelState = (state: Omit<VoidSettingsState, '_modelOptions'>): 
 	for (const providerName of providerNames) {
 		const settingsAtProvider = newSettingsOfProvider[providerName]
 
-		const didFillInProviderSettings = Object.keys(defaultProviderSettings[providerName]).every(key => !!settingsAtProvider[key as keyof typeof settingsAtProvider])
+		const didFillInProviderSettings = Object.keys(defaultProviderSettings[providerName]).every(key => {
+			if (providerName === 'codeen' && key === 'apiKey') {
+				const endpoint = String(settingsAtProvider.endpoint || '').trim()
+				const isLocalEndpoint = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(endpoint)
+				if (isLocalEndpoint) return true // apiKey is optional only for local dev codeen-llm-router
+			}
+			return !!settingsAtProvider[key as keyof typeof settingsAtProvider]
+		})
 
 		if (didFillInProviderSettings === settingsAtProvider._didFillInProviderSettings) continue
 
@@ -322,6 +329,16 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 						else if (old.isDefault)
 							m.type = 'default'
 						else m.type = 'custom'
+					}
+				}
+
+				// Migrate legacy local dev defaults for Codeen Gateway to the configured production gateway and API key
+				if (providerName === 'codeen') {
+					const codeenSettings = readS.settingsOfProvider[providerName]
+					const normalizedEndpoint = (codeenSettings.endpoint || '').replace(/\/+$/, '')
+					if (!normalizedEndpoint || (normalizedEndpoint === 'http://127.0.0.1:8080/v1' && !codeenSettings.apiKey)) {
+						codeenSettings.endpoint = defaultProviderSettings.codeen.endpoint
+						codeenSettings.apiKey = defaultProviderSettings.codeen.apiKey
 					}
 				}
 
