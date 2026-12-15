@@ -313,6 +313,7 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 	state: ThreadsState // allThreads is persisted, currentThread is not
 
 	private readonly _agentCores = new Map<string, CodeenAgentCore>();
+	private readonly _turnMessageCounts = new Map<string, number>();
 
 	private _getAgentCore(threadId: string): CodeenAgentCore {
 		let core = this._agentCores.get(threadId);
@@ -323,7 +324,12 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 		return core;
 	}
 
-	private _estimateRequestCostCents(fullText: string, fullReasoning: string): number {
+	private _estimateRequestCostCents(fullText: string, fullReasoning: string, modelSelection: ModelSelection | null): number {
+		const provider = modelSelection?.providerName;
+		const modelName = modelSelection?.modelName?.toLowerCase() ?? '';
+		if (provider === 'codeen' || provider === 'ollama' || provider === 'vLLM' || provider === 'lmStudio' || modelName.includes('free')) {
+			return 0;
+		}
 		const outputTokens = Math.round((fullText.length + (fullReasoning?.length ?? 0)) / 4);
 		const cost = 0.8 + (outputTokens * 0.0015);
 		return Math.max(0.5, Number(cost.toFixed(3)));
@@ -423,6 +429,9 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 			if (value && typeof value === 'object' && value.$mid === 1) { // $mid is the MarshalledId. $mid === 1 means it is a URI
 				return URI.from(value); // TODO URI.revive instead of this?
 			}
+			if (key === 'filesWithUserChanges') {
+				return new Set<string>(Array.isArray(value) ? value : []);
+			}
 			return value;
 		});
 	}
@@ -432,13 +441,21 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 		if (!threadsStr) {
 			return null
 		}
-		const threads = this._convertThreadDataFromStorage(threadsStr);
-
-		return threads
+		try {
+			const threads = this._convertThreadDataFromStorage(threadsStr);
+			return threads
+		} catch (e) {
+			console.error('Failed to read/parse chat threads from storage, falling back to empty:', e);
+			return null;
+		}
 	}
 
 	private _storeAllThreads(threads: ChatThreads) {
-		const serializedThreads = JSON.stringify(threads);
+		const serializedThreads = JSON.stringify(threads, (key, value) => {
+			if (key === 'mountedInfo') return undefined;
+			if (value instanceof Set) return Array.from(value);
+			return value;
+		});
 		this._storageService.store(
 			THREAD_STORAGE_KEY,
 			serializedThreads,
@@ -547,7 +564,7 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 		if (!thread) return // should never happen
 
 		const lastMsg = thread.messages[thread.messages.length - 1]
-		if (!(lastMsg.role === 'tool' && lastMsg.type === 'tool_request')) return // should never happen
+		if (!lastMsg || !(lastMsg.role === 'tool' && lastMsg.type === 'tool_request')) return // should never happen
 
 		const callThisToolFirst: ToolMessage<ToolName> = lastMsg
 
@@ -561,6 +578,7 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 		if (!thread) return // should never happen
 
 		const lastMsg = thread.messages[thread.messages.length - 1]
+		if (!lastMsg) return
 
 		let params: ToolCallParams<ToolName>
 		if (lastMsg.role === 'tool' && lastMsg.type !== 'invalid_params') {
@@ -583,35 +601,37 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 		const thread = this.state.allThreads[threadId]
 		if (!thread) return // should never happen
 
+		const prevStreamState = this.streamState[threadId]
+
 		// add assistant message
-		if (this.streamState[threadId]?.isRunning === 'LLM') {
-			const { displayContentSoFar, reasoningSoFar, toolCallSoFar } = this.streamState[threadId].llmInfo
+		if (prevStreamState?.isRunning === 'LLM') {
+			const { displayContentSoFar, reasoningSoFar, toolCallSoFar } = prevStreamState.llmInfo
 			this._addMessageToThread(threadId, { role: 'assistant', displayContent: displayContentSoFar, reasoning: reasoningSoFar, anthropicReasoning: null })
 			if (toolCallSoFar) this._addMessageToThread(threadId, { role: 'interrupted_streaming_tool', name: toolCallSoFar.name, mcpServerName: this._computeMCPServerOfToolName(toolCallSoFar.name) })
 		}
 		// add tool that's running
-		else if (this.streamState[threadId]?.isRunning === 'tool') {
-			const { toolName, toolParams, id, content: content_, rawParams, mcpServerName } = this.streamState[threadId].toolInfo
+		else if (prevStreamState?.isRunning === 'tool') {
+			const { toolName, toolParams, id, content: content_, rawParams, mcpServerName } = prevStreamState.toolInfo
 			const content = content_ || this.toolErrMsgs.interrupted
 			this._updateLatestTool(threadId, { role: 'tool', name: toolName, params: toolParams, id, content, rawParams, type: 'rejected', result: null, mcpServerName })
 		}
 		// reject the tool for the user if relevant
-		else if (this.streamState[threadId]?.isRunning === 'awaiting_user') {
+		else if (prevStreamState?.isRunning === 'awaiting_user') {
 			this.rejectLatestToolRequest(threadId)
 		}
-		else if (this.streamState[threadId]?.isRunning === 'idle') {
+		else if (prevStreamState?.isRunning === 'idle') {
 			// do nothing
 		}
 
 		this._addUserCheckpoint({ threadId })
 
+		// Atomically clear streamState BEFORE awaiting interrupt so no duplicate assistant message or tool call can race
+		this._setStreamState(threadId, undefined)
+
 		// interrupt any effects
-		const interrupt = await this.streamState[threadId]?.interrupt
+		const interrupt = await prevStreamState?.interrupt
 		if (typeof interrupt === 'function')
 			interrupt()
-
-
-		this._setStreamState(threadId, undefined)
 	}
 
 
@@ -887,14 +907,19 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 
 		const agentCore = this._getAgentCore(threadId);
 		if (chatMode === 'agent') {
-			const thread = this.state.allThreads[threadId];
-			const lastUserMsg = thread ? [...thread.messages].reverse().find(m => m.role === 'user') : null;
-			const goal = lastUserMsg?.displayContent || 'Tâche d\'agent';
-			agentCore.startTask(goal, 100);
+			if (!callThisToolFirst || !agentCore.currentTask) {
+				const thread = this.state.allThreads[threadId];
+				const lastUserMsg = thread ? [...thread.messages].reverse().find(m => m.role === 'user') : null;
+				const goal = lastUserMsg?.displayContent || 'Tâche d\'agent';
+				agentCore.startTask(goal, 100);
+			}
 			agentCore.updateState('RUNNING' as any);
 		}
 
-		let nMessagesSent = 0
+		if (!callThisToolFirst) {
+			this._turnMessageCounts.set(threadId, 0);
+		}
+		let nMessagesSent = this._turnMessageCounts.get(threadId) ?? 0
 		let shouldSendAnotherMessage = true
 		let isRunningWhenEnd: IsRunningType = undefined
 
@@ -904,7 +929,7 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 			if (interrupted) {
 				this._setStreamState(threadId, undefined)
 				this._addUserCheckpoint({ threadId })
-
+				return
 			}
 		}
 		this._setStreamState(threadId, { isRunning: 'idle', interrupt: 'not_needed' })  // just decorative, for clarity
@@ -971,10 +996,13 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 			}
 
 			nMessagesSent += 1
+			this._turnMessageCounts.set(threadId, nMessagesSent)
 
 			this._setStreamState(threadId, { isRunning: 'idle', interrupt: idleInterruptor })
 
-			const chatMessages = this.state.allThreads[threadId]?.messages ?? []
+			const chatMessages = (this.state.allThreads[threadId]?.messages ?? []).filter(
+				m => !(m.role === 'tool' && (m.name as string) === 'approve_budget')
+			)
 			const { messages, separateSystemMessage } = await this._convertToLLMMessagesService.prepareLLMChatMessages({
 				chatMessages,
 				modelSelection,
@@ -1049,7 +1077,7 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 						}
 
 						if (chatMode === 'agent') {
-							const costCents = this._estimateRequestCostCents(fullText, fullReasoning);
+							const costCents = this._estimateRequestCostCents(fullText, fullReasoning, modelSelection);
 							agentCore.addStep({
 								stepId: Math.random().toString(36).substring(2, 11),
 								type: 'LLM_CALL',
@@ -1267,9 +1295,13 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 			if (!res) continue
 			const { voidFileSnapshot: oldVoidFileSnapshot } = res
 
-			// if there was any change to the str or diffAreaSnapshot, update. rough approximation of equality, oldDiffAreasSnapshot === diffAreasSnapshot is not perfect
+			// if there was any change to the str or diffAreaSnapshot, update
 			const voidFileSnapshot = this._editCodeService.getVoidFileSnapshot(URI.file(fsPath))
-			if (oldVoidFileSnapshot === voidFileSnapshot) continue
+			const isSameSnapshot =
+				oldVoidFileSnapshot !== null &&
+				oldVoidFileSnapshot.entireFileCode === voidFileSnapshot.entireFileCode &&
+				JSON.stringify(oldVoidFileSnapshot.snapshottedDiffAreaOfId) === JSON.stringify(voidFileSnapshot.snapshottedDiffAreaOfId)
+			if (isSameSnapshot) continue
 			voidFileSnapshotOfURI[fsPath] = voidFileSnapshot
 		}
 
@@ -1598,23 +1630,26 @@ We only need to do it for files that were edited since `from`, ie files between 
 			throw new Error(`Error: editing a message with role !=='user'`)
 		}
 
-		// get prev and curr selections before clearing the message
+		// get prev and curr selections and images before clearing the message
 		const currSelns = thread.messages[messageIdx].state.stagingSelections || [] // staging selections for the edited message
+		const currImages = thread.messages[messageIdx].images
 
 		// clear messages up to the index
 		const slicedMessages = thread.messages.slice(0, messageIdx)
-		this._setState({
-			allThreads: {
-				...this.state.allThreads,
-				[thread.id]: {
-					...thread,
-					messages: slicedMessages
-				}
+		const newThreads: ChatThreads = {
+			...this.state.allThreads,
+			[thread.id]: {
+				...thread,
+				messages: slicedMessages
 			}
+		}
+		this._storeAllThreads(newThreads)
+		this._setState({
+			allThreads: newThreads
 		})
 
 		// re-add the message and stream it
-		this._addUserMessageAndStreamResponse({ userMessage, _chatSelections: currSelns, threadId })
+		await this._addUserMessageAndStreamResponse({ userMessage, _chatSelections: currSelns, threadId, images: currImages })
 	}
 
 	// ---------- the rest ----------
@@ -1626,9 +1661,10 @@ We only need to do it for files that were edited since `from`, ie files between 
 		const fsPathsSet = new Set<string>()
 		const uris: URI[] = []
 		const addURI = (uri: URI) => {
-			if (!fsPathsSet.has(uri.fsPath)) uris.push(uri)
-			fsPathsSet.add(uri.fsPath)
-			uris.push(uri)
+			if (!fsPathsSet.has(uri.fsPath)) {
+				fsPathsSet.add(uri.fsPath)
+				uris.push(uri)
+			}
 		}
 
 		for (const m of thread.messages) {
@@ -1735,9 +1771,9 @@ We only need to do it for files that were edited since `from`, ie files between 
 				if (doesUriMatchTarget(uri)) {
 
 					// TODO make this logic more general
-					const prevUriStrs = prevUris.map(uri => uri.fsPath)
-					const shortenedUriStrs = shorten(prevUriStrs)
-					let displayText = shortenedUriStrs[idx]
+					const uriStrs = uris.map(uri => uri.fsPath)
+					const shortenedUriStrs = shorten(uriStrs)
+					let displayText = shortenedUriStrs[idx] ?? uri.fsPath
 					const ellipsisIdx = displayText.lastIndexOf('…/');
 					if (ellipsisIdx >= 0) {
 						displayText = displayText.slice(ellipsisIdx + 2)
@@ -1943,11 +1979,31 @@ We only need to do it for files that were edited since `from`, ie files between 
 
 
 	deleteThread(threadId: string): void {
-		const { allThreads: currentThreads } = this.state
+		const { allThreads: currentThreads, currentThreadId } = this.state
+
+		if (this.streamState[threadId]?.isRunning) {
+			void this.abortRunning(threadId)
+		}
+		this._agentCores.delete(threadId)
+		this._turnMessageCounts.delete(threadId)
+		delete this.streamState[threadId]
 
 		// delete the thread
 		const newThreads = { ...currentThreads };
 		delete newThreads[threadId];
+
+		if (currentThreadId === threadId) {
+			const remainingIds = Object.keys(newThreads)
+			if (remainingIds.length > 0) {
+				this._storeAllThreads(newThreads)
+				this._setState({ allThreads: newThreads, currentThreadId: remainingIds[0] })
+			} else {
+				this._storeAllThreads(newThreads)
+				this._setState({ allThreads: newThreads })
+				this.openNewThread()
+			}
+			return
+		}
 
 		// store the updated threads
 		this._storeAllThreads(newThreads);

@@ -85,7 +85,15 @@ export class LLMMessageChannel implements IServerChannel {
 			}
 		}
 		catch (e) {
-			console.log('llmMessageChannel: Call Error:', e)
+			console.error('llmMessageChannel: Call Error:', e)
+			if (command === 'sendLLMMessage' && params?.requestId) {
+				delete this._infoOfRunningRequest[params.requestId]
+				this.llmMessageEmitters.onError.fire({
+					requestId: params.requestId,
+					message: e instanceof Error ? e.message : String(e),
+					fullError: e instanceof Error ? e : null,
+				})
+			}
 		}
 	}
 
@@ -102,10 +110,12 @@ export class LLMMessageChannel implements IServerChannel {
 				this.llmMessageEmitters.onText.fire({ requestId, ...p });
 			},
 			onFinalMessage: (p) => {
+				delete this._infoOfRunningRequest[requestId];
 				this.llmMessageEmitters.onFinalMessage.fire({ requestId, ...p });
 			},
 			onError: (p) => {
 				console.log('sendLLM: firing err');
+				delete this._infoOfRunningRequest[requestId];
 				this.llmMessageEmitters.onError.fire({ requestId, ...p });
 			},
 			abortRef: this._infoOfRunningRequest[requestId].abortRef,
@@ -118,7 +128,9 @@ export class LLMMessageChannel implements IServerChannel {
 		const { requestId } = params;
 		if (!(requestId in this._infoOfRunningRequest)) return
 		const { waitForSend, abortRef } = this._infoOfRunningRequest[requestId]
-		await waitForSend // wait for the send to finish so we know abortRef was set
+		if (!abortRef?.current) {
+			await waitForSend // wait for the send to finish so we know abortRef was set
+		}
 		abortRef?.current?.()
 		delete this._infoOfRunningRequest[requestId]
 	}

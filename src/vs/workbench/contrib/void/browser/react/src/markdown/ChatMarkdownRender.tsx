@@ -3,7 +3,7 @@
  *  Licensed under the Apache License, Version 2.0. See LICENSE.txt for more information.
  *--------------------------------------------------------------------------------------*/
 
-import React, { JSX, useMemo, useState } from 'react'
+import React, { JSX, useEffect, useMemo, useState } from 'react'
 import { marked, MarkedToken, Token } from 'marked'
 
 import { convertToVscodeLang, detectLanguage } from '../../../../common/helpers/languageHelpers.js'
@@ -119,24 +119,28 @@ const CodespanWithLink = ({ text, rawText, chatMessageLocation }: { text: string
 
 	const [didComputeCodespanLink, setDidComputeCodespanLink] = useState<boolean>(false)
 
-	let link: CodespanLocationLink | undefined = undefined
+	const isCompleteCodespan = rawText.endsWith('`')
+	const link: CodespanLocationLink | undefined = isCompleteCodespan
+		? chatThreadService.getCodespanLink({ codespanStr: text, messageIdx, threadId })
+		: undefined
+
+	useEffect(() => {
+		if (!isCompleteCodespan || link !== undefined) return
+		let cancelled = false
+		chatThreadService.generateCodespanLink({ codespanStr: text, threadId })
+			.then(generatedLink => {
+				if (cancelled) return
+				chatThreadService.addCodespanLink({ newLinkText: text, newLinkLocation: generatedLink, messageIdx, threadId })
+				setDidComputeCodespanLink(prev => !prev) // rerender
+			})
+			.catch(() => { /* ignore codespan link lookup errors */ })
+		return () => { cancelled = true }
+	}, [isCompleteCodespan, link, text, messageIdx, threadId, chatThreadService])
+
 	let tooltip: string | undefined = undefined
 	let displayText = text
 
-
-	if (rawText.endsWith('`')) {
-		// get link from cache
-		link = chatThreadService.getCodespanLink({ codespanStr: text, messageIdx, threadId })
-
-		if (link === undefined) {
-			// if no link, generate link and add to cache
-			chatThreadService.generateCodespanLink({ codespanStr: text, threadId })
-				.then(link => {
-					chatThreadService.addCodespanLink({ newLinkText: text, newLinkLocation: link, messageIdx, threadId })
-					setDidComputeCodespanLink(true) // rerender
-				})
-		}
-
+	if (isCompleteCodespan) {
 		if (link?.displayText) {
 			displayText = link.displayText
 		}

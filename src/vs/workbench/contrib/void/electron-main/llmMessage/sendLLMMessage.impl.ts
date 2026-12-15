@@ -79,6 +79,24 @@ export type ListParams_Internal<ModelResponse> = ModelListParams<ModelResponse>
 
 const invalidApiKeyMessage = (providerName: ProviderName) => `Invalid ${displayInfoOfProviderName(providerName).title} API key.`
 
+const formatOpenAIError = (error: unknown, providerName: ProviderName): string => {
+	const title = displayInfoOfProviderName(providerName).title
+	if (error instanceof OpenAI.APIError) {
+		if (error.status === 401) return invalidApiKeyMessage(providerName)
+		if (error.status === 429) return `${title}: Rate limit or quota exceeded (HTTP 429). Please wait a moment and try again.`
+		if (error.status === 502 || error.status === 503 || error.status === 504) {
+			return `${title}: Server temporarily unavailable (HTTP ${error.status}). The model may be cold-starting; please retry in a few seconds.`
+		}
+	}
+	if (error instanceof OpenAI.APIConnectionTimeoutError) {
+		return `${title}: Request timed out. The server took too long to respond.`
+	}
+	if (error instanceof OpenAI.APIConnectionError) {
+		return `${title}: Connection error. Could not reach the API endpoint.`
+	}
+	return error + ''
+}
+
 // ------------ OPENAI-COMPATIBLE (HELPERS) ------------
 
 
@@ -92,10 +110,9 @@ const parseHeadersJSON = (s: string | undefined): Record<string, string | null |
 	}
 }
 
-const newOpenAICompatibleSDK = async ({ settingsOfProvider, providerName, includeInPayload }: { settingsOfProvider: SettingsOfProvider, providerName: ProviderName, includeInPayload?: { [s: string]: any } }) => {
+const newOpenAICompatibleSDK = async ({ settingsOfProvider, providerName }: { settingsOfProvider: SettingsOfProvider, providerName: ProviderName }) => {
 	const commonPayloadOpts: ClientOptions = {
 		dangerouslyAllowBrowser: true,
-		...includeInPayload,
 	}
 	if (providerName === 'codeen') {
 		const thisConfig = settingsOfProvider[providerName]
@@ -105,6 +122,8 @@ const newOpenAICompatibleSDK = async ({ settingsOfProvider, providerName, includ
 		return new OpenAI({
 			baseURL,
 			apiKey: thisConfig.apiKey || 'noop',
+			maxRetries: 1,
+			timeout: 90_000,
 			...commonPayloadOpts,
 		})
 	}
@@ -222,7 +241,10 @@ const _sendOpenAICompatibleFIM = async ({ messages: { prefix, suffix, stopTokens
 		return
 	}
 
-	const openai = await newOpenAICompatibleSDK({ providerName, settingsOfProvider, includeInPayload: additionalOpenAIPayload })
+	const abortController = new AbortController()
+	_setAborter(() => abortController.abort())
+
+	const openai = await newOpenAICompatibleSDK({ providerName, settingsOfProvider })
 	openai.completions
 		.create({
 			model: modelName,
@@ -230,14 +252,14 @@ const _sendOpenAICompatibleFIM = async ({ messages: { prefix, suffix, stopTokens
 			suffix: suffix,
 			stop: stopTokens,
 			max_tokens: 300,
-		})
+			...additionalOpenAIPayload,
+		}, { signal: abortController.signal })
 		.then(async response => {
 			const fullText = response.choices[0]?.text
 			onFinalMessage({ fullText, fullReasoning: '', anthropicReasoning: null });
 		})
 		.catch(error => {
-			if (error instanceof OpenAI.APIError && error.status === 401) { onError({ message: invalidApiKeyMessage(providerName), fullError: error }); }
-			else { onError({ message: error + '', fullError: error }); }
+			onError({ message: formatOpenAIError(error, providerName), fullError: error });
 		})
 }
 
@@ -256,7 +278,7 @@ const toOpenAICompatibleTool = (toolInfo: InternalToolInfo) => {
 			description: description,
 			parameters: {
 				type: 'object',
-				properties: params,
+				properties: paramsWithType,
 				// required: Object.keys(params), // in strict mode, all params are required and additionalProperties is false
 				// additionalProperties: false,
 			},
@@ -287,7 +309,7 @@ const rawToolCallObjOfParamsStr = (name: string, toolParamsStr: string, id: stri
 	catch (e) { return null }
 
 	if (input === null) return null
-	if (typeof input !== 'object') return null
+	if (typeof input !== 'object' || Array.isArray(input)) return null
 
 	const rawParams: RawToolParamsObj = input
 	return { id, name, rawParams, doneParams: Object.keys(rawParams), isDone: true, thoughtSignature }
@@ -298,7 +320,7 @@ const rawToolCallObjOfAnthropicParams = (toolBlock: Anthropic.Messages.ToolUseBl
 	const { id, name, input } = toolBlock
 
 	if (input === null) return null
-	if (typeof input !== 'object') return null
+	if (typeof input !== 'object' || Array.isArray(input)) return null
 
 	const rawParams: RawToolParamsObj = input
 	return { id, name, rawParams, doneParams: Object.keys(rawParams), isDone: true }
@@ -336,8 +358,11 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 		} as const
 		: {}
 
+	const abortController = new AbortController()
+	_setAborter(() => abortController.abort())
+
 	// instance
-	const openai: OpenAI = await newOpenAICompatibleSDK({ providerName, settingsOfProvider, includeInPayload })
+	const openai: OpenAI = await newOpenAICompatibleSDK({ providerName, settingsOfProvider })
 	if (providerName === 'microsoftAzure') {
 		// Required to select the model
 		(openai as AzureOpenAI).deploymentName = modelName;
@@ -348,7 +373,7 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 		messages: convertedMessages as any,
 		stream: true,
 		...nativeToolsObj,
-		...additionalOpenAIPayload
+		...includeInPayload,
 		// max_completion_tokens: maxTokens,
 	}
 
@@ -370,29 +395,50 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 
 	let fullReasoningSoFar = ''
 	let fullTextSoFar = ''
+	let finishReason: string | null = null
 
-	let toolName = ''
-	let toolId = ''
-	let toolParamsStr = ''
+	const toolCallsByIndex = new Map<number, { id: string, name: string, args: string }>()
 
 	openai.chat.completions
-		.create(options)
+		.create(options, { signal: abortController.signal })
 		.then(async response => {
-			_setAborter(() => response.controller.abort())
+			_setAborter(() => {
+				abortController.abort()
+				response.controller.abort()
+			})
 			// when receive text
 			for await (const chunk of response) {
+				const choice = chunk.choices[0]
+				if (choice?.finish_reason) {
+					finishReason = choice.finish_reason
+				}
+
 				// message
-				const newText = chunk.choices[0]?.delta?.content ?? ''
+				const newText = choice?.delta?.content ?? ''
 				fullTextSoFar += newText
 
 				// tool call
-				for (const tool of chunk.choices[0]?.delta?.tool_calls ?? []) {
-					const index = tool.index
-					if (index !== undefined && index !== 0) continue
-
-					toolName += tool.function?.name ?? ''
-					toolParamsStr += tool.function?.arguments ?? '';
-					toolId += tool.id ?? ''
+				for (const tool of choice?.delta?.tool_calls ?? []) {
+					const index = tool.index ?? 0
+					let entry = toolCallsByIndex.get(index)
+					if (!entry) {
+						entry = { id: '', name: '', args: '' }
+						toolCallsByIndex.set(index, entry)
+					}
+					if (tool.id && !entry.id) {
+						entry.id = tool.id
+					}
+					if (tool.function?.name) {
+						if (!entry.name) {
+							entry.name = tool.function.name
+						}
+						else if (entry.name !== tool.function.name) {
+							entry.name += tool.function.name
+						}
+					}
+					if (tool.function?.arguments) {
+						entry.args += tool.function.arguments
+					}
 				}
 
 
@@ -401,32 +447,46 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 				const reasoningField = nameOfReasoningFieldInDelta || (providerName === 'codeen' ? 'reasoning_content' : undefined)
 				if (reasoningField) {
 					// @ts-ignore
-					newReasoning = (chunk.choices[0]?.delta?.[reasoningField] || '') + ''
+					newReasoning = (choice?.delta?.[reasoningField] || '') + ''
 					fullReasoningSoFar += newReasoning
 				}
+
+				const primaryTool = toolCallsByIndex.get(0) ?? toolCallsByIndex.values().next().value
 
 				// call onText
 				onText({
 					fullText: fullTextSoFar,
 					fullReasoning: fullReasoningSoFar,
-					toolCall: !toolName ? undefined : { name: toolName, rawParams: {}, isDone: false, doneParams: [], id: toolId },
+					toolCall: !primaryTool?.name ? undefined : { name: primaryTool.name, rawParams: {}, isDone: false, doneParams: [], id: primaryTool.id },
 				})
 
 			}
 			// on final
-			if (!fullTextSoFar && !fullReasoningSoFar && !toolName) {
-				onError({ message: 'Void: Response from model was empty.', fullError: null })
+			const primaryTool = toolCallsByIndex.get(0) ?? toolCallsByIndex.values().next().value
+			if (!fullTextSoFar && !fullReasoningSoFar && !primaryTool?.name) {
+				if (finishReason === 'content_filter') {
+					onError({ message: 'Void: Response was blocked by the model content filter.', fullError: null })
+				}
+				else {
+					onError({ message: 'Void: Response from model was empty.', fullError: null })
+				}
+			}
+			else if (primaryTool?.name) {
+				const toolCall = rawToolCallObjOfParamsStr(primaryTool.name, primaryTool.args, primaryTool.id || generateUuid())
+				if (!toolCall) {
+					const truncNote = finishReason === 'length' ? ' (response was truncated by max output length)' : ''
+					onError({ message: `Invalid or truncated JSON arguments for tool "${primaryTool.name}"${truncNote}.`, fullError: null })
+					return
+				}
+				onFinalMessage({ fullText: fullTextSoFar, fullReasoning: fullReasoningSoFar, anthropicReasoning: null, toolCall });
 			}
 			else {
-				const toolCall = rawToolCallObjOfParamsStr(toolName, toolParamsStr, toolId || generateUuid())
-				const toolCallObj = toolCall ? { toolCall } : {}
-				onFinalMessage({ fullText: fullTextSoFar, fullReasoning: fullReasoningSoFar, anthropicReasoning: null, ...toolCallObj });
+				onFinalMessage({ fullText: fullTextSoFar, fullReasoning: fullReasoningSoFar, anthropicReasoning: null });
 			}
 		})
 		// when error/fail - this catches errors of both .create() and .then(for await)
 		.catch(error => {
-			if (error instanceof OpenAI.APIError && error.status === 401) { onError({ message: invalidApiKeyMessage(providerName), fullError: error }); }
-			else { onError({ message: error + '', fullError: error }); }
+			onError({ message: formatOpenAIError(error, providerName), fullError: error });
 		})
 }
 
@@ -452,7 +512,8 @@ const _openaiCompatibleList = async ({ onSuccess: onSuccess_, onError: onError_,
 				const models: OpenAIModel[] = []
 				models.push(...response.data)
 				while (response.hasNextPage()) {
-					models.push(...(await response.getNextPage()).data)
+					response = await response.getNextPage()
+					models.push(...response.data)
 				}
 				onSuccess({ models })
 			})

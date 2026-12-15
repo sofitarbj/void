@@ -266,7 +266,43 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 
 
 	dangerousSetState = async (newState: VoidSettingsState) => {
-		this.state = _validatedModelState(newState)
+		const defaults = defaultState()
+		const incoming = (newState && typeof newState === 'object' ? newState : {}) as Partial<VoidSettingsState>
+		const mergedSettingsOfProvider = deepClone(defaults.settingsOfProvider)
+		for (const providerName of providerNames) {
+			const incomingProvider = incoming.settingsOfProvider?.[providerName]
+			if (incomingProvider && typeof incomingProvider === 'object') {
+				mergedSettingsOfProvider[providerName] = {
+					...mergedSettingsOfProvider[providerName],
+					...incomingProvider,
+					models: Array.isArray(incomingProvider.models) ? incomingProvider.models : mergedSettingsOfProvider[providerName].models,
+				} as any
+			}
+		}
+		const normalizedState: VoidSettingsState = {
+			...defaults,
+			...incoming,
+			settingsOfProvider: mergedSettingsOfProvider,
+			modelSelectionOfFeature: {
+				...defaults.modelSelectionOfFeature,
+				...(incoming.modelSelectionOfFeature && typeof incoming.modelSelectionOfFeature === 'object' ? incoming.modelSelectionOfFeature : {}),
+			},
+			optionsOfModelSelection: {
+				...defaults.optionsOfModelSelection,
+				...(incoming.optionsOfModelSelection && typeof incoming.optionsOfModelSelection === 'object' ? incoming.optionsOfModelSelection : {}),
+			},
+			overridesOfModel: {
+				...defaults.overridesOfModel,
+				...(incoming.overridesOfModel && typeof incoming.overridesOfModel === 'object' ? incoming.overridesOfModel : {}),
+			},
+			globalSettings: {
+				...defaults.globalSettings,
+				...(incoming.globalSettings && typeof incoming.globalSettings === 'object' ? incoming.globalSettings : {}),
+				chatMode: 'agent',
+			},
+			mcpUserStateOfName: incoming.mcpUserStateOfName && typeof incoming.mcpUserStateOfName === 'object' ? incoming.mcpUserStateOfName : {},
+		}
+		this.state = _validatedModelState(_stateWithMergedDefaultModels(normalizedState))
 		await this._storeState()
 		this._onDidChangeState.fire()
 		this._onUpdate_syncApplyToChat()
@@ -299,6 +335,9 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 			
 			// add autoAcceptLLMChanges feature
 			if (readS.globalSettings.autoAcceptLLMChanges === undefined) readS.globalSettings.autoAcceptLLMChanges = false;
+
+			// Enforce single automatic agent mode (normalize legacy 'normal' / 'gather' modes)
+			if (readS.globalSettings.chatMode !== 'agent') readS.globalSettings.chatMode = 'agent';
 		}
 		catch (e) {
 			readS = defaultState()
@@ -335,8 +374,14 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 				// Migrate legacy local dev defaults for Codeen Gateway to the configured production gateway and API key
 				if (providerName === 'codeen') {
 					const codeenSettings = readS.settingsOfProvider[providerName]
-					const normalizedEndpoint = (codeenSettings.endpoint || '').replace(/\/+$/, '')
-					if (!normalizedEndpoint || (normalizedEndpoint === 'http://127.0.0.1:8080/v1' && !codeenSettings.apiKey)) {
+					const normalizedEndpoint = (codeenSettings.endpoint || '').trim().replace(/\/+$/, '').toLowerCase()
+					const legacyEndpoints = new Set([
+						'http://127.0.0.1:8080/v1',
+						'http://127.0.0.1:8080',
+						'http://localhost:8080/v1',
+						'http://localhost:8080',
+					])
+					if (legacyEndpoints.has(normalizedEndpoint) && !codeenSettings.apiKey) {
 						codeenSettings.endpoint = defaultProviderSettings.codeen.endpoint
 						codeenSettings.apiKey = defaultProviderSettings.codeen.apiKey
 					}
@@ -418,11 +463,13 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 
 
 	private _onUpdate_syncApplyToChat() {
+		if (!this.state.globalSettings.syncApplyToChat) return
 		// if sync is turned on, sync (call this whenever Chat model or !!sync changes)
 		this.setModelSelectionOfFeature('Apply', deepClone(this.state.modelSelectionOfFeature['Chat']))
 	}
 
 	private _onUpdate_syncSCMToChat() {
+		if (!this.state.globalSettings.syncSCMToChat) return
 		this.setModelSelectionOfFeature('SCM', deepClone(this.state.modelSelectionOfFeature['Chat']))
 	}
 

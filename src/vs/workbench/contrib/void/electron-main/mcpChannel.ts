@@ -18,6 +18,19 @@ import { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { MCPUserStateOfName } from '../common/voidSettingsTypes.js';
 
+const MCP_CONNECT_TIMEOUT_MS = 30_000;
+const MCP_TOOL_CALL_TIMEOUT_MS = 60_000;
+
+const withTimeout = <T>(promise: Promise<T>, ms: number, label: string): Promise<T> => {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeoutPromise = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error(`Timeout after ${ms}ms: ${label}`)), ms);
+	});
+	return Promise.race([promise, timeoutPromise]).finally(() => {
+		if (timer !== undefined) clearTimeout(timer);
+	});
+};
+
 const getClientConfig = (serverName: string) => {
 	return {
 		name: `${serverName}-client`,
@@ -137,27 +150,27 @@ export class MCPChannel implements IServerChannel {
 				if (this._refreshingServerNames.has(serverName)) return
 				this._refreshingServerNames.add(serverName)
 
-				const prevServer = this.infoOfClientId[serverName]?.mcpServer;
+				try {
+					const prevServer = this.infoOfClientId[serverName]?.mcpServer;
 
-				// close and delete the old client
-				if (type === 'removed' || type === 'updated') {
-					await this._closeClient(serverName)
-					delete this.infoOfClientId[serverName]
-					this.mcpEmitters.serverEvent.onDelete.fire({ response: { prevServer, name: serverName, } })
-				}
+					// close and delete the old client
+					if (type === 'removed' || type === 'updated') {
+						await this._closeClient(serverName)
+						delete this.infoOfClientId[serverName]
+						this.mcpEmitters.serverEvent.onDelete.fire({ response: { prevServer, name: serverName, } })
+					}
 
-				// create a new client
-				if (type === 'added' || type === 'updated') {
-					const clientInfo = await this._createClient(mcpServersJSON[serverName], serverName, userStateOfName[serverName]?.isOn)
-					this.infoOfClientId[serverName] = clientInfo
-					this.mcpEmitters.serverEvent.onAdd.fire({ response: { newServer: clientInfo.mcpServer, name: serverName, } })
+					// create a new client
+					if (type === 'added' || type === 'updated') {
+						const clientInfo = await this._createClient(mcpServersJSON[serverName], serverName, userStateOfName[serverName]?.isOn)
+						this.infoOfClientId[serverName] = clientInfo
+						this.mcpEmitters.serverEvent.onAdd.fire({ response: { newServer: clientInfo.mcpServer, name: serverName, } })
+					}
+				} finally {
+					this._refreshingServerNames.delete(serverName)
 				}
 			})
 		)
-
-		allChanges.forEach(({ serverName, type }) => {
-			this._refreshingServerNames.delete(serverName)
-		})
 
 	}
 
@@ -169,29 +182,31 @@ export class MCPChannel implements IServerChannel {
 		let info: MCPServerNonError;
 
 		if (server.url) {
+			const serverUrl = server.url instanceof URL ? server.url : new URL(String(server.url));
 			// first try HTTP, fall back to SSE
 			try {
-				transport = new StreamableHTTPClientTransport(server.url);
-				await client.connect(transport);
+				transport = new StreamableHTTPClientTransport(serverUrl);
+				await withTimeout(client.connect(transport), MCP_CONNECT_TIMEOUT_MS, `connect HTTP ${serverName}`);
 				console.log(`Connected via HTTP to ${serverName}`);
-				const { tools } = await client.listTools()
+				const { tools } = await withTimeout(client.listTools(), MCP_CONNECT_TIMEOUT_MS, `listTools ${serverName}`);
 				const toolsWithUniqueName = tools.map(({ name, ...rest }) => ({ name: this._addUniquePrefix(name), ...rest }))
 				info = {
 					status: isOn ? 'success' : 'offline',
 					tools: toolsWithUniqueName,
-					command: server.url.toString(),
+					command: serverUrl.toString(),
 				}
 			} catch (httpErr) {
+				await client.close().catch(() => { });
 				console.warn(`HTTP failed for ${serverName}, trying SSE…`, httpErr);
-				transport = new SSEClientTransport(server.url);
-				await client.connect(transport);
-				const { tools } = await client.listTools()
+				transport = new SSEClientTransport(serverUrl);
+				await withTimeout(client.connect(transport), MCP_CONNECT_TIMEOUT_MS, `connect SSE ${serverName}`);
+				const { tools } = await withTimeout(client.listTools(), MCP_CONNECT_TIMEOUT_MS, `listTools ${serverName}`);
 				const toolsWithUniqueName = tools.map(({ name, ...rest }) => ({ name: this._addUniquePrefix(name), ...rest }))
 				console.log(`Connected via SSE to ${serverName}`);
 				info = {
 					status: isOn ? 'success' : 'offline',
 					tools: toolsWithUniqueName,
-					command: server.url.toString(),
+					command: serverUrl.toString(),
 				}
 			}
 		} else if (server.command) {
@@ -200,25 +215,30 @@ export class MCPChannel implements IServerChannel {
 				command: server.command,
 				args: server.args,
 				env: {
+					...process.env,
 					...server.env,
-					...process.env
 				} as Record<string, string>,
 			});
 
-			await client.connect(transport)
+			try {
+				await withTimeout(client.connect(transport), MCP_CONNECT_TIMEOUT_MS, `connect stdio ${serverName}`);
 
-			// Get the tools from the server
-			const { tools } = await client.listTools()
-			const toolsWithUniqueName = tools.map(({ name, ...rest }) => ({ name: this._addUniquePrefix(name), ...rest }))
+				// Get the tools from the server
+				const { tools } = await withTimeout(client.listTools(), MCP_CONNECT_TIMEOUT_MS, `listTools ${serverName}`);
+				const toolsWithUniqueName = tools.map(({ name, ...rest }) => ({ name: this._addUniquePrefix(name), ...rest }))
 
-			// Create a full command string for display
-			const fullCommand = `${server.command} ${server.args?.join(' ') || ''}`
+				// Create a full command string for display
+				const fullCommand = `${server.command} ${server.args?.join(' ') || ''}`
 
-			// Format server object
-			info = {
-				status: isOn ? 'success' : 'offline',
-				tools: toolsWithUniqueName,
-				command: fullCommand,
+				// Format server object
+				info = {
+					status: isOn ? 'success' : 'offline',
+					tools: toolsWithUniqueName,
+					command: fullCommand,
+				}
+			} catch (err) {
+				await client.close().catch(() => { });
+				throw err;
 			}
 
 		} else {
@@ -258,18 +278,25 @@ export class MCPChannel implements IServerChannel {
 		if (!info) return
 		const { _client: client } = info
 		if (client) {
-			await client.close()
+			try {
+				await client.close()
+			} catch (err) {
+				console.warn(`Error closing MCP server ${serverName}:`, err)
+			}
 		}
 		console.log(`Closed MCP server ${serverName}`);
 	}
 
 
 	private async _toggleMCPServer(serverName: string, isOn: boolean) {
-		const prevServer = this.infoOfClientId[serverName]?.mcpServer
+		const existingInfo = this.infoOfClientId[serverName]
+		if (!existingInfo) return
+		const prevServer = existingInfo.mcpServer
 		// Handle turning on the server
 		if (isOn) {
-			// this.mcpEmitters.serverEvent.onChangeLoading.fire(getLoadingServerObject(serverName, isOn))
-			const clientInfo = await this._createClientUnsafe(this.infoOfClientId[serverName].mcpServerEntryJSON, serverName, isOn)
+			await this._closeClient(serverName)
+			const clientInfo = await this._createClient(existingInfo.mcpServerEntryJSON, serverName, isOn)
+			this.infoOfClientId[serverName] = clientInfo
 			this.mcpEmitters.serverEvent.onUpdate.fire({
 				response: {
 					name: serverName,
@@ -280,9 +307,8 @@ export class MCPChannel implements IServerChannel {
 		}
 		// Handle turning off the server
 		else {
-			// this.mcpEmitters.serverEvent.onChangeLoading.fire(getLoadingServerObject(serverName, isOn))
-			this._closeClient(serverName)
-			delete this.infoOfClientId[serverName]._client
+			await this._closeClient(serverName)
+			delete existingInfo._client
 
 			this.mcpEmitters.serverEvent.onUpdate.fire({
 				response: {
@@ -308,43 +334,42 @@ export class MCPChannel implements IServerChannel {
 		const { _client: client } = server
 		if (!client) throw new Error(`Client for server ${serverName} not found`)
 
-		// Call the tool with the provided parameters
-		const response = await client.callTool({
-			name: removeMCPToolNamePrefix(toolName),
-			arguments: params
-		})
+		// Call the tool with the provided parameters (with timeout)
+		const response = await withTimeout(
+			client.callTool({
+				name: removeMCPToolNamePrefix(toolName),
+				arguments: params
+			}),
+			MCP_TOOL_CALL_TIMEOUT_MS,
+			`callTool ${toolName} on ${serverName}`
+		)
 		const { content } = response as CallToolResult
-		const returnValue = content[0]
-
-		if (returnValue.type === 'text') {
-			// handle text response
-
+		if (!Array.isArray(content) || content.length === 0) {
 			if (response.isError) {
-				throw new Error(`Tool call error: ${returnValue.text}`)
+				throw new Error(`Tool call error: empty error response from ${toolName} on ${serverName}`)
 			}
+			return { event: 'text', text: '', toolName, serverName }
+		}
 
-			// handle success
+		const textParts = content
+			.filter((c): c is { type: 'text'; text: string } => c.type === 'text')
+			.map(c => c.text)
+
+		if (textParts.length > 0) {
+			const combinedText = textParts.join('\n')
+			if (response.isError) {
+				throw new Error(`Tool call error: ${combinedText}`)
+			}
 			return {
 				event: 'text',
-				text: returnValue.text,
+				text: combinedText,
 				toolName,
 				serverName,
 			}
 		}
 
-		// if (returnValue.type === 'audio') {
-		// 	// handle audio response
-		// }
-
-		// if (returnValue.type === 'image') {
-		// 	// handle image response
-		// }
-
-		// if (returnValue.type === 'resource') {
-		// 	// handle resource response
-		// }
-
-		throw new Error(`Tool call error: We don\'t support ${returnValue.type} tool response yet for tool ${toolName} on server ${serverName}`)
+		const returnValue = content[0]
+		throw new Error(`Tool call error: We don't support ${returnValue.type} tool response yet for tool ${toolName} on server ${serverName}`)
 	}
 
 	// tool call error wrapper
@@ -356,8 +381,8 @@ export class MCPChannel implements IServerChannel {
 
 			let errorMessage: string;
 
-			if (typeof err === 'object' && err !== null && err['code']) {
-				const code = err.code
+			if (typeof err === 'object' && err !== null && 'code' in err && (err as any).code) {
+				const code = (err as any).code
 				let codeDescription = ''
 				if (code === -32700)
 					codeDescription = 'Parse Error';
@@ -371,7 +396,9 @@ export class MCPChannel implements IServerChannel {
 					codeDescription = 'Internal Error';
 				errorMessage = `${codeDescription}. Full response:\n${JSON.stringify(err, null, 2)}`
 			}
-			// Check if it's an MCP error with a code
+			else if (err instanceof Error) {
+				errorMessage = err.message;
+			}
 			else if (typeof err === 'string') {
 				// String error
 				errorMessage = err;

@@ -13,6 +13,11 @@ const SECRET_PATTERNS: { name: string; regex: RegExp; replacement: string }[] = 
 		replacement: '[MASKED_OPENAI_KEY]'
 	},
 	{
+		name: 'OpenAI Project API Key',
+		regex: /\bsk-proj-[a-zA-Z0-9-_]{40,200}\b/g,
+		replacement: '[MASKED_OPENAI_KEY]'
+	},
+	{
 		name: 'Generic OpenAI/OpenRouter Key',
 		regex: /\bsk-[a-zA-Z0-9]{48}\b/g,
 		replacement: '[MASKED_API_KEY]'
@@ -20,7 +25,7 @@ const SECRET_PATTERNS: { name: string; regex: RegExp; replacement: string }[] = 
 	// Clés d'API Anthropic Claude
 	{
 		name: 'Anthropic API Key',
-		regex: /\bsk-ant-sid01-[a-zA-Z0-9-_]{90,100}\b/g,
+		regex: /\bsk-ant-(?:api03|sid01)-[a-zA-Z0-9-_]{80,120}\b/g,
 		replacement: '[MASKED_ANTHROPIC_KEY]'
 	},
 	// Clés d'API Google Gemini
@@ -49,8 +54,8 @@ const SECRET_PATTERNS: { name: string; regex: RegExp; replacement: string }[] = 
 	},
 	{
 		name: 'Env Variable Secret Assignment',
-		regex: /(?:PASSWORD|SECRET|TOKEN|KEY|PWD|AUTH|DATABASE_URL)\s*=\s*([^\n\r\t "'`]+)/gi,
-		replacement: '=$1' // Le groupe 1 capturé contient la valeur du secret à masquer
+		regex: /((?:PASSWORD|SECRET|TOKEN|KEY|PWD|AUTH|DATABASE_URL)\s*=\s*)([^\n\r\t "'`]+)/gi,
+		replacement: '$1[MASKED_ENV_SECRET]'
 	}
 ];
 
@@ -68,9 +73,9 @@ export class SecretGuard {
 		for (const pattern of SECRET_PATTERNS) {
 			if (pattern.name === 'Env Variable Secret Assignment') {
 				// Gestion spécifique pour ne pas corrompre le nom de la variable mais masquer uniquement sa valeur
-				maskedText = maskedText.replace(pattern.regex, (match, val) => {
+				maskedText = maskedText.replace(pattern.regex, (match, prefix, val) => {
 					if (val && val.length > 3) {
-						return match.replace(val, `[MASKED_${pattern.name.toUpperCase()}]`);
+						return `${prefix}[MASKED_ENV_SECRET]`;
 					}
 					return match;
 				});
@@ -104,9 +109,32 @@ export class SecretGuard {
 					if (typeof newItem.content === 'string') {
 						newItem.content = SecretGuard.mask(newItem.content);
 					}
+					if (newItem.type === 'tool_use' && newItem.input && typeof newItem.input === 'object') {
+						try {
+							const maskedInputStr = SecretGuard.mask(JSON.stringify(newItem.input));
+							newItem.input = JSON.parse(maskedInputStr);
+						} catch {
+							// keep original if JSON round-trip fails
+						}
+					}
 					return newItem;
 				}
 				return item;
+			});
+		}
+
+		if (Array.isArray(masked.tool_calls)) {
+			masked.tool_calls = masked.tool_calls.map((tc: any) => {
+				if (tc && typeof tc === 'object' && tc.function && typeof tc.function.arguments === 'string') {
+					return {
+						...tc,
+						function: {
+							...tc.function,
+							arguments: SecretGuard.mask(tc.function.arguments),
+						}
+					};
+				}
+				return tc;
 			});
 		}
 

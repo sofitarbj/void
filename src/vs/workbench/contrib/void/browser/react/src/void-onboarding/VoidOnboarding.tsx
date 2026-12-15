@@ -201,44 +201,136 @@ interface StepProvidersProps {
 	onBack: () => void;
 	onNext: () => void;
 	onClose: () => void;
+	onStepClick: (step: number) => void;
 }
 
 type ProviderClassTab = 'free' | 'commercial' | 'local' | 'voice';
 
-const StepProviders: React.FC<StepProvidersProps> = ({ onBack, onNext, onClose }) => {
+const LOCAL_CONNECTORS: ProviderName[] = ['ollama', 'lmStudio', 'vLLM'];
+
+const StepProviders: React.FC<StepProvidersProps> = ({ onBack, onNext, onClose, onStepClick }) => {
 	const accessor = useAccessor();
 	const voidSettingsService = accessor.get('IVoidSettingsService');
 	const voidSettingsState = useSettingsState();
 
 	const [activeTab, setActiveTab] = useState<ProviderClassTab>('free');
 	const [activeConnector, setActiveConnector] = useState<ProviderName>('codeen');
-	const [apiKeyInput, setApiKeyInput] = useState<string>('');
+	const [inputValue, setInputValue] = useState<string>('');
 	const [isPasswordVisible, setIsPasswordVisible] = useState<boolean>(false);
-	const [verifyStatus, setVerifyStatus] = useState<string | null>(null);
+	const [verifyStatus, setVerifyStatus] = useState<{ ok: boolean; message: string } | null>(null);
+	const [isVerifying, setIsVerifying] = useState<boolean>(false);
+	const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-	// Synchronise la clé API affichée avec le provider sélectionné
+	const isLocalConnector = LOCAL_CONNECTORS.includes(activeConnector);
+
+	// Synchronise la valeur affichée (apiKey ou endpoint) avec le provider sélectionné
 	useEffect(() => {
-		const currentKey = voidSettingsState.settingsOfProvider[activeConnector]?.apiKey || '';
-		setApiKeyInput(currentKey);
+		if (saveTimeoutRef.current) {
+			clearTimeout(saveTimeoutRef.current);
+			saveTimeoutRef.current = null;
+		}
+		const providerSettings = voidSettingsState.settingsOfProvider[activeConnector];
+		const currentVal = isLocalConnector
+			? (providerSettings?.endpoint || '')
+			: (providerSettings?.apiKey || '');
+		setInputValue(currentVal);
 		setVerifyStatus(null);
-	}, [activeConnector, voidSettingsState.settingsOfProvider]);
+	}, [activeConnector, isLocalConnector]);
 
-	const handleSaveKey = (val: string) => {
-		setApiKeyInput(val);
-		voidSettingsService.setSettingOfProvider(activeConnector, 'apiKey', val);
+	useEffect(() => {
+		return () => {
+			if (saveTimeoutRef.current) {
+				clearTimeout(saveTimeoutRef.current);
+			}
+		};
+	}, []);
+
+	const handleSaveInput = (val: string) => {
+		setInputValue(val);
+		setVerifyStatus(null);
+		if (saveTimeoutRef.current) {
+			clearTimeout(saveTimeoutRef.current);
+		}
+		const targetConnector = activeConnector;
+		const targetSetting = isLocalConnector ? 'endpoint' : 'apiKey';
+		saveTimeoutRef.current = setTimeout(() => {
+			voidSettingsService.setSettingOfProvider(targetConnector, targetSetting, val);
+			saveTimeoutRef.current = null;
+		}, 300);
 	};
 
-	const handleVerify = () => {
-		if (apiKeyInput.trim().length > 5) {
-			setVerifyStatus('TOKEN VERIFIED & ENCRYPTED IN LOCAL KEYCHAIN');
-		} else {
-			setVerifyStatus('KEY FORMAT INVALID OR EMPTY');
+	const handleVerify = async () => {
+		const trimmed = inputValue.trim();
+		if (isLocalConnector) {
+			if (!trimmed || !/^https?:\/\/.+/i.test(trimmed)) {
+				setVerifyStatus({ ok: false, message: 'INVALID ENDPOINT URL (MUST START WITH http:// OR https://)' });
+				return;
+			}
+		} else if (trimmed.length <= 5) {
+			setVerifyStatus({ ok: false, message: 'KEY FORMAT INVALID OR EMPTY' });
+			return;
+		}
+
+		setIsVerifying(true);
+		setVerifyStatus(null);
+		const controller = new AbortController();
+		const timeoutId = setTimeout(() => controller.abort(), 8000);
+
+		try {
+			let url = '';
+			const headers: Record<string, string> = {};
+
+			if (activeConnector === 'ollama') {
+				url = `${trimmed.replace(/\/+$/, '')}/api/tags`;
+			} else if (activeConnector === 'lmStudio' || activeConnector === 'vLLM') {
+				const base = trimmed.replace(/\/+$/, '');
+				url = base.endsWith('/v1') ? `${base}/models` : `${base}/v1/models`;
+			} else if (activeConnector === 'codeen') {
+				const base = (voidSettingsState.settingsOfProvider.codeen?.endpoint || 'https://api-codeen.peyonpeu.com/v1').replace(/\/+$/, '');
+				url = `${base}/models`;
+				headers['Authorization'] = `Bearer ${trimmed}`;
+			} else if (activeConnector === 'openRouter') {
+				url = 'https://openrouter.ai/api/v1/models';
+				headers['Authorization'] = `Bearer ${trimmed}`;
+			} else if (activeConnector === 'openAI') {
+				url = 'https://api.openai.com/v1/models';
+				headers['Authorization'] = `Bearer ${trimmed}`;
+			} else if (activeConnector === 'deepseek') {
+				url = 'https://api.deepseek.com/v1/models';
+				headers['Authorization'] = `Bearer ${trimmed}`;
+			} else if (activeConnector === 'anthropic') {
+				url = 'https://api.anthropic.com/v1/models';
+				headers['x-api-key'] = trimmed;
+				headers['anthropic-version'] = '2023-06-01';
+			} else if (activeConnector === 'gemini') {
+				url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(trimmed)}`;
+			}
+
+			const res = await fetch(url, { method: 'GET', headers, signal: controller.signal });
+			if (res.ok) {
+				setVerifyStatus({
+					ok: true,
+					message: isLocalConnector
+						? 'LOCAL SERVER REACHABLE & CONNECTED'
+						: 'TOKEN VERIFIED & ENCRYPTED IN LOCAL KEYCHAIN',
+				});
+			} else if (res.status === 401 || res.status === 403) {
+				setVerifyStatus({ ok: false, message: `AUTHENTICATION FAILED (HTTP ${res.status})` });
+			} else {
+				setVerifyStatus({ ok: false, message: `SERVER RETURNED HTTP ${res.status}` });
+			}
+		} catch (err: any) {
+			const msg = err?.name === 'AbortError' ? 'CONNECTION TIMED OUT (8s)' : (err?.message || 'UNREACHABLE');
+			setVerifyStatus({ ok: false, message: `CONNECTION ERROR: ${msg}` });
+		} finally {
+			clearTimeout(timeoutId);
+			setIsVerifying(false);
 		}
 	};
 
 	return (
 		<div className="flex flex-col w-full max-w-5xl mx-auto py-4 px-4 text-on-surface select-none">
-			<OnboardingHeader currentStep={1} onClose={onClose} />
+			<OnboardingHeader currentStep={1} onStepClick={onStepClick} onClose={onClose} />
 
 			{/* Titre & Description de la page */}
 			<div className="text-center mb-6">
@@ -473,16 +565,31 @@ const StepProviders: React.FC<StepProvidersProps> = ({ onBack, onNext, onClose }
 
 											{/* LM Studio */}
 											<div
-												onClick={() => setActiveConnector('openAI')}
+												onClick={() => setActiveConnector('lmStudio')}
 												className={`bg-surface-elevated p-3.5 rounded-none flex flex-col justify-between hover:bg-surface-hover transition-all cursor-pointer border ${
-													activeConnector === 'openAI'
+													activeConnector === 'lmStudio'
 														? 'border-primary ring-1 ring-primary/30'
 														: 'border-white/5'
 												}`}
 											>
-												<h4 className="text-xs font-semibold text-text-primary">LM Studio / vLLM</h4>
+												<h4 className="text-xs font-semibold text-text-primary">LM Studio</h4>
 												<p className="font-mono text-[10px] text-text-muted mt-1 leading-relaxed">
-													OpenAI-compatible local server
+													http://localhost:1234
+												</p>
+											</div>
+
+											{/* vLLM */}
+											<div
+												onClick={() => setActiveConnector('vLLM')}
+												className={`bg-surface-elevated p-3.5 rounded-none flex flex-col justify-between hover:bg-surface-hover transition-all cursor-pointer border ${
+													activeConnector === 'vLLM'
+														? 'border-primary ring-1 ring-primary/30'
+														: 'border-white/5'
+												}`}
+											>
+												<h4 className="text-xs font-semibold text-text-primary">vLLM Server</h4>
+												<p className="font-mono text-[10px] text-text-muted mt-1 leading-relaxed">
+													http://localhost:8000
 												</p>
 											</div>
 										</>
@@ -490,65 +597,82 @@ const StepProviders: React.FC<StepProvidersProps> = ({ onBack, onNext, onClose }
 								</div>
 							</div>
 
-							{/* Bloc Saisie Token API */}
-							<div className="bg-surface-elevated p-4 rounded-none border border-white/5 space-y-2">
-								<div className="flex items-center justify-between">
-									<label className="font-mono text-[11px] text-text-secondary uppercase tracking-wider flex items-center gap-1.5">
-										<span>Authentication Token ({activeConnector})</span>
-									</label>
-									{activeConnector === 'codeen' && (
-										<span className="font-mono text-[10px] text-primary">
-											{voidSettingsState.settingsOfProvider.codeen?.endpoint || 'https://api-codeen.peyonpeu.com/v1'}
+							{/* Bloc Saisie Token API ou Endpoint Local (masqué pour Codeen built-in) */}
+							{activeConnector === 'codeen' ? (
+								<div className="bg-surface-elevated p-4 rounded-none border border-primary/30 space-y-2">
+									<div className="flex items-center justify-between">
+										<span className="font-mono text-[11px] text-primary uppercase tracking-wider font-semibold flex items-center gap-2">
+											<span className="w-2 h-2 rounded-none bg-primary" />
+											<span>Codeen AI Engine — Built-in &amp; Ready</span>
 										</span>
-									)}
-									{activeConnector === 'openRouter' && (
-										<a
-											href="https://openrouter.ai/keys"
-											target="_blank"
-											rel="noreferrer"
-											className="font-mono text-[10px] text-primary hover:underline flex items-center gap-1"
-										>
-											Get instant key <ExternalLink className="w-3 h-3" />
-										</a>
+										<span className="px-2 py-0.5 rounded-none bg-primary/20 text-primary font-mono text-[10px] font-semibold">
+											ACTIVE
+										</span>
+									</div>
+									<p className="text-xs text-text-secondary leading-relaxed">
+										<span className="font-mono text-text-primary">codeen-coder</span>,{' '}
+										<span className="font-mono text-text-primary">codeen-free</span>, and{' '}
+										<span className="font-mono text-text-primary">auto</span> are active automatically — no API key or server setup required.
+									</p>
+								</div>
+							) : (
+								<div className="bg-surface-elevated p-4 rounded-none border border-white/5 space-y-2">
+									<div className="flex items-center justify-between">
+										<label className="font-mono text-[11px] text-text-secondary uppercase tracking-wider flex items-center gap-1.5">
+											<span>{isLocalConnector ? `Server Endpoint (${activeConnector})` : `Authentication Token (${activeConnector})`}</span>
+										</label>
+										{activeConnector === 'openRouter' && (
+											<a
+												href="https://openrouter.ai/keys"
+												target="_blank"
+												rel="noreferrer"
+												className="font-mono text-[10px] text-primary hover:underline flex items-center gap-1"
+											>
+												Get instant key <ExternalLink className="w-3 h-3" />
+											</a>
+										)}
+									</div>
+
+									<div className="relative flex items-center">
+										<span className="absolute left-3 text-text-muted">
+											{isLocalConnector ? <Terminal className="w-4 h-4" /> : <Key className="w-4 h-4" />}
+										</span>
+										<input
+											className="w-full bg-surface-base text-text-primary font-mono text-xs pl-9 pr-24 py-2 rounded-none border border-white/10 focus:outline-none focus:border-primary/60"
+											placeholder={isLocalConnector ? `http://127.0.0.1:${activeConnector === 'ollama' ? '11434' : activeConnector === 'lmStudio' ? '1234' : '8000'}` : `Paste ${activeConnector} token or leave empty...`}
+											type={isLocalConnector || isPasswordVisible ? 'text' : 'password'}
+											value={inputValue}
+											onChange={(e) => handleSaveInput(e.target.value)}
+										/>
+										<div className="absolute right-2 flex items-center space-x-1">
+											{!isLocalConnector && (
+												<button
+													type="button"
+													onClick={() => setIsPasswordVisible(!isPasswordVisible)}
+													className="p-1 rounded-none text-text-muted hover:text-text-primary transition-colors cursor-pointer"
+													title="Toggle visibility"
+												>
+													{isPasswordVisible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+												</button>
+											)}
+											<button
+												type="button"
+												disabled={isVerifying}
+												onClick={handleVerify}
+												className="px-2.5 py-0.5 rounded-none bg-surface-elevated hover:bg-surface-hover text-primary font-mono text-[10px] font-semibold transition-colors cursor-pointer border border-white/10 disabled:opacity-50"
+											>
+												{isVerifying ? 'CHECKING...' : 'VERIFY'}
+											</button>
+										</div>
+									</div>
+
+									{verifyStatus && (
+										<div className={`font-mono text-[10px] pt-1 ${verifyStatus.ok ? 'text-primary' : 'text-red-400'}`}>
+											{verifyStatus.message}
+										</div>
 									)}
 								</div>
-
-								<div className="relative flex items-center">
-									<span className="absolute left-3 text-text-muted">
-										<Key className="w-4 h-4" />
-									</span>
-									<input
-										className="w-full bg-surface-base text-text-primary font-mono text-xs pl-9 pr-24 py-2 rounded-none border border-white/10 focus:outline-none focus:border-primary/60"
-										placeholder={`Paste ${activeConnector} token or leave empty...`}
-										type={isPasswordVisible ? 'text' : 'password'}
-										value={apiKeyInput}
-										onChange={(e) => handleSaveKey(e.target.value)}
-									/>
-									<div className="absolute right-2 flex items-center space-x-1">
-										<button
-											type="button"
-											onClick={() => setIsPasswordVisible(!isPasswordVisible)}
-											className="p-1 rounded-none text-text-muted hover:text-text-primary transition-colors cursor-pointer"
-											title="Toggle visibility"
-										>
-											{isPasswordVisible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-										</button>
-										<button
-											type="button"
-											onClick={handleVerify}
-											className="px-2.5 py-0.5 rounded-none bg-surface-elevated hover:bg-surface-hover text-primary font-mono text-[10px] font-semibold transition-colors cursor-pointer border border-white/10"
-										>
-											VERIFY
-										</button>
-									</div>
-								</div>
-
-								{verifyStatus && (
-									<div className="font-mono text-[10px] text-primary pt-1">
-										{verifyStatus}
-									</div>
-								)}
-							</div>
+							)}
 						</>
 					)}
 
@@ -617,9 +741,10 @@ interface StepThemesProps {
 	onBack: () => void;
 	onNext: () => void;
 	onClose: () => void;
+	onStepClick: (step: number) => void;
 }
 
-const StepThemes: React.FC<StepThemesProps> = ({ onBack, onNext, onClose }) => {
+const StepThemes: React.FC<StepThemesProps> = ({ onBack, onNext, onClose, onStepClick }) => {
 	const accessor = useAccessor();
 	const themeService = accessor.get('IThemeService');
 	const [selectedTheme, setSelectedTheme] = useState<'obsidian' | 'midnight' | 'vesper' | 'solar'>('obsidian');
@@ -690,7 +815,7 @@ const StepThemes: React.FC<StepThemesProps> = ({ onBack, onNext, onClose }) => {
 
 	return (
 		<div className="flex flex-col w-full max-w-5xl mx-auto py-4 px-4 text-on-surface select-none">
-			<OnboardingHeader currentStep={2} onClose={onClose} />
+			<OnboardingHeader currentStep={2} onStepClick={onStepClick} onClose={onClose} />
 
 			{/* Titre & Description */}
 			<div className="text-center mb-6">
@@ -789,9 +914,10 @@ const StepThemes: React.FC<StepThemesProps> = ({ onBack, onNext, onClose }) => {
 interface StepMigrationProps {
 	onBack: () => void;
 	onFinish: () => void;
+	onStepClick: (step: number) => void;
 }
 
-const StepMigration: React.FC<StepMigrationProps> = ({ onBack, onFinish }) => {
+const StepMigration: React.FC<StepMigrationProps> = ({ onBack, onFinish, onStepClick }) => {
 	const accessor = useAccessor();
 	const extensionTransferService = accessor.get('IExtensionTransferService');
 
@@ -820,7 +946,7 @@ const StepMigration: React.FC<StepMigrationProps> = ({ onBack, onFinish }) => {
 
 	return (
 		<div className="flex flex-col w-full max-w-5xl mx-auto py-4 px-4 text-on-surface select-none">
-			<OnboardingHeader currentStep={3} onClose={onFinish} />
+			<OnboardingHeader currentStep={3} onStepClick={onStepClick} onClose={onFinish} />
 
 			{/* Titre & Description */}
 			<div className="text-center mb-8">
@@ -975,6 +1101,7 @@ export const CodeenOnboardingContent = () => {
 					onBack={() => setPageIndex(0)}
 					onNext={() => setPageIndex(2)}
 					onClose={handleClose}
+					onStepClick={setPageIndex}
 				/>
 			)}
 			{pageIndex === 2 && (
@@ -982,12 +1109,14 @@ export const CodeenOnboardingContent = () => {
 					onBack={() => setPageIndex(1)}
 					onNext={() => setPageIndex(3)}
 					onClose={handleClose}
+					onStepClick={setPageIndex}
 				/>
 			)}
 			{pageIndex === 3 && (
 				<StepMigration
 					onBack={() => setPageIndex(2)}
 					onFinish={handleClose}
+					onStepClick={setPageIndex}
 				/>
 			)}
 		</div>

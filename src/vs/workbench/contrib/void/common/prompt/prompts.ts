@@ -23,7 +23,7 @@ export const MAX_DIRSTR_RESULTS_TOTAL_BEGINNING = 50
 export const MAX_DIRSTR_RESULTS_TOTAL_TOOL = 100
 
 // tool info
-export const MAX_FILE_CHARS_PAGE = 50_000
+export const MAX_FILE_CHARS_PAGE = 20_000
 export const MAX_CHILDREN_URIs_PAGE = 100
 
 // terminal tool info
@@ -473,7 +473,7 @@ export const reParsedToolXMLString = (toolName: ToolName, toolParams: RawToolPar
 	return `\
     <${toolName}>${!params ? '' : `\n${params}`}
     </${toolName}>`
-		.replace('\t', '  ')
+		.replaceAll('\t', '  ')
 }
 
 /* We expect tools to come at the end - not a hard limit, but that's just how we process them, and the flow makes more sense that way. */
@@ -668,7 +668,7 @@ The user is working on a web project. Apply these guidelines:
 	const fullSystemMsgStr = ansStrs
 		.join('\n\n\n')
 		.trim()
-		.replace('\t', '  ')
+		.replaceAll('\t', '  ')
 
 	return fullSystemMsgStr
 

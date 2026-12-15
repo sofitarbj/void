@@ -113,25 +113,38 @@ const prepareMessages_openai_tools = (messages: SimpleLLMMessage[]): AnthropicOr
 			continue
 		}
 
-		// edit previous assistant message to have called the tool
-		const prevMsg = 0 <= i - 1 && i - 1 <= newMessages.length ? newMessages[i - 1] : undefined
-		if (prevMsg?.role === 'assistant') {
-			prevMsg.tool_calls = [{
+		// Find the owning assistant message (immediately preceding, or before consecutive tool results)
+		let ownerIdx = newMessages.length - 1
+		while (ownerIdx >= 0 && newMessages[ownerIdx].role === 'tool') {
+			ownerIdx -= 1
+		}
+		const ownerMsg = ownerIdx >= 0 ? newMessages[ownerIdx] : undefined
+
+		if (ownerMsg?.role === 'assistant') {
+			if (!ownerMsg.tool_calls) ownerMsg.tool_calls = []
+			ownerMsg.tool_calls.push({
 				type: 'function',
 				id: currMsg.id,
 				function: {
 					name: currMsg.name,
 					arguments: JSON.stringify(currMsg.rawParams)
 				}
-			}]
-		}
+			})
 
-		// add the tool
-		newMessages.push({
-			role: 'tool',
-			tool_call_id: currMsg.id,
-			content: currMsg.content,
-		})
+			newMessages.push({
+				role: 'tool',
+				tool_call_id: currMsg.id,
+				content: currMsg.content,
+			})
+		} else {
+			// Orphan tool message without a preceding assistant message: convert to user message to avoid 400 Bad Request
+			if (currMsg.content) {
+				newMessages.push({
+					role: 'user',
+					content: `[Tool result (${currMsg.name})]:\n${currMsg.content}`,
+				})
+			}
+		}
 	}
 	return newMessages
 
@@ -171,7 +184,7 @@ user: ...content, result(id, content)
 type AnthropicOrOpenAILLMMessage = AnthropicLLMChatMessage | OpenAILLMChatMessage
 
 const prepareMessages_anthropic_tools = (messages: SimpleLLMMessage[], supportsAnthropicReasoning: boolean): AnthropicOrOpenAILLMMessage[] => {
-	const newMessages: (AnthropicLLMChatMessage | (SimpleLLMMessage & { role: 'tool' }))[] = messages;
+	const newMessages: AnthropicLLMChatMessage[] = [];
 
 	for (let i = 0; i < messages.length; i += 1) {
 		const currMsg = messages[i]
@@ -180,51 +193,63 @@ const prepareMessages_anthropic_tools = (messages: SimpleLLMMessage[], supportsA
 		if (currMsg.role === 'assistant') {
 			if (currMsg.anthropicReasoning && supportsAnthropicReasoning) {
 				const content = currMsg.content
-				newMessages[i] = {
+				newMessages.push({
 					role: 'assistant',
 					content: content ? [...currMsg.anthropicReasoning, { type: 'text' as const, text: content }] : currMsg.anthropicReasoning
-				}
+				})
 			}
 			else {
-				newMessages[i] = {
+				newMessages.push({
 					role: 'assistant',
 					content: currMsg.content,
 					// strip away anthropicReasoning
-				}
+				})
 			}
 			continue
 		}
 
 		if (currMsg.role === 'user') {
-			newMessages[i] = {
+			const multimodal = userMessageWithImages(currMsg, 'anthropic')
+			newMessages.push({
 				role: 'user',
-				content: currMsg.content,
-			}
+				content: multimodal ?? currMsg.content,
+			})
 			continue
 		}
 
 		if (currMsg.role === 'tool') {
-			// add anthropic tools
-			const prevMsg = 0 <= i - 1 && i - 1 <= newMessages.length ? newMessages[i - 1] : undefined
+			// Find owning assistant message (either last message, or before a user tool_result message)
+			const lastMsg = newMessages[newMessages.length - 1]
+			const isLastToolResultUser = lastMsg?.role === 'user' && Array.isArray(lastMsg.content) && lastMsg.content.some(c => c.type === 'tool_result')
+			const ownerMsg = isLastToolResultUser ? newMessages[newMessages.length - 2] : lastMsg
 
-			// make it so the assistant called the tool
-			if (prevMsg?.role === 'assistant') {
-				if (typeof prevMsg.content === 'string') prevMsg.content = [{ type: 'text', text: prevMsg.content }]
-				prevMsg.content.push({ type: 'tool_use', id: currMsg.id, name: currMsg.name, input: currMsg.rawParams, thoughtSignature: currMsg.thoughtSignature })
-			}
+			if (ownerMsg?.role === 'assistant') {
+				if (typeof ownerMsg.content === 'string') ownerMsg.content = ownerMsg.content ? [{ type: 'text', text: ownerMsg.content }] : []
+				ownerMsg.content.push({ type: 'tool_use', id: currMsg.id, name: currMsg.name, input: currMsg.rawParams, thoughtSignature: currMsg.thoughtSignature })
 
-			// turn each tool into a user message with tool results at the end
-			newMessages[i] = {
-				role: 'user',
-				content: [{ type: 'tool_result', tool_use_id: currMsg.id, content: currMsg.content }]
+				if (isLastToolResultUser && Array.isArray(lastMsg.content)) {
+					lastMsg.content.push({ type: 'tool_result', tool_use_id: currMsg.id, content: currMsg.content })
+				} else {
+					newMessages.push({
+						role: 'user',
+						content: [{ type: 'tool_result', tool_use_id: currMsg.id, content: currMsg.content }]
+					})
+				}
+			} else {
+				// Orphan tool message without preceding assistant: convert to plain user text to avoid 400 Bad Request
+				if (currMsg.content) {
+					newMessages.push({
+						role: 'user',
+						content: `[Tool result (${currMsg.name})]:\n${currMsg.content}`,
+					})
+				}
 			}
 			continue
 		}
 
 	}
 
-	// we just removed the tools
-	return newMessages as AnthropicLLMChatMessage[]
+	return newMessages
 }
 
 
@@ -294,7 +319,7 @@ const prepareOpenAIOrAnthropicMessages = ({
 }): { messages: AnthropicOrOpenAILLMMessage[], separateSystemMessage: string | undefined } => {
 
 	reservedOutputTokenSpace = Math.max(
-		contextWindow * 1 / 2, // reserve at least 1/4 of the token window length
+		contextWindow * 1 / 4, // reserve at least 1/4 of the token window length
 		reservedOutputTokenSpace ?? 4_096 // defaults to 4096
 	)
 	let messages: (SimpleLLMMessage | { role: 'system', content: string })[] = deepClone(messages_)
@@ -347,8 +372,10 @@ const prepareOpenAIOrAnthropicMessages = ({
 	const _findLargestByWeight = (messages_: MesType[]) => {
 		let largestIndex = -1
 		let largestWeight = -Infinity
-		for (let i = 0; i < messages.length; i += 1) {
-			const m = messages[i]
+		// Start at i = 1 so messages[0] (systemMessage) is never truncated
+		for (let i = 1; i < messages_.length; i += 1) {
+			const m = messages_[i]
+			if (alreadyTrimmedIdxes.has(i) || m.content.length <= TRIM_TO_LEN) continue
 			const w = weight(m, messages_, i)
 			if (w > largestWeight) {
 				largestWeight = w
@@ -358,9 +385,16 @@ const prepareOpenAIOrAnthropicMessages = ({
 		return largestIndex
 	}
 
-	let totalLen = 0
+	// Account for native tool JSON schema overhead (~23 tools) when using native tool calling
+	const toolSchemaOverheadChars = specialToolFormat ? Math.min(12_000, Math.floor(contextWindow * CHARS_PER_TOKEN * 0.25)) : 0
+
+	let totalLen = toolSchemaOverheadChars
 	for (const m of messages) {
 		totalLen += m.content.length
+		// Account for tool_call rawParams & metadata in budget
+		if (m.role === 'tool') {
+			totalLen += JSON.stringify(m.rawParams ?? {}).length + (m.name?.length ?? 0) + 64
+		}
 		// F2: Account for image tokens in budget — each image ~1600 tokens (~6400 chars)
 		if (m.role === 'user' && 'images' in m && (m as any).images?.length) {
 			totalLen += (m as any).images.length * 6_400
@@ -385,18 +419,24 @@ const prepareOpenAIOrAnthropicMessages = ({
 		if (i > 100) break
 
 		const trimIdx = _findLargestByWeight(messages)
+		if (trimIdx === -1) break
 		const m = messages[trimIdx]
 
 		// if can finish here, do
 		const numCharsWillTrim = m.content.length - TRIM_TO_LEN
+		if (numCharsWillTrim <= 0) {
+			alreadyTrimmedIdxes.add(trimIdx)
+			continue
+		}
 		if (numCharsWillTrim > remainingCharsToTrim) {
-			// trim remainingCharsToTrim + '...'.length chars
-			m.content = m.content.slice(0, m.content.length - remainingCharsToTrim - '...'.length).trim() + '...'
+			// trim remainingCharsToTrim + '...'.length chars safely
+			const targetLen = Math.max(0, m.content.length - remainingCharsToTrim - '...'.length)
+			m.content = m.content.slice(0, targetLen).trim() + '...'
 			break
 		}
 
 		remainingCharsToTrim -= numCharsWillTrim
-		m.content = m.content.substring(0, TRIM_TO_LEN - '...'.length) + '...'
+		m.content = m.content.substring(0, Math.max(0, TRIM_TO_LEN - '...'.length)) + '...'
 		alreadyTrimmedIdxes.add(trimIdx)
 	}
 
@@ -755,7 +795,11 @@ class ConvertToLLMMessageService extends Disposable implements IConvertToLLMMess
 			if (summary) {
 				// Replace old messages with summary + recent ones
 				const summaryMsg: SimpleLLMMessage = { role: 'user', content: summary }
-				const recentLlmMessages = llmMessages.slice(llmMessages.length - recentMessages.length)
+				let recentLlmMessages = llmMessages.slice(llmMessages.length - recentMessages.length)
+				// Never leave an orphan tool message directly after summaryMsg
+				while (recentLlmMessages.length > 0 && recentLlmMessages[0].role === 'tool') {
+					recentLlmMessages = recentLlmMessages.slice(1)
+				}
 				llmMessages = [summaryMsg, ...recentLlmMessages]
 			}
 		}

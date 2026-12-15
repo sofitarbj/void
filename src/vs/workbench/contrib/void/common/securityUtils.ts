@@ -29,30 +29,25 @@ const SAFE_COMMAND_PREFIXES = [
 	'test ', 'true', 'false',
 ]
 
-// Command patterns that are always destructive/risky
+// Command patterns that are always destructive/risky (blocked unconditionally)
+// Normal dev commands (mkdir, cp, mv, npm install, pip install, git commit/push, >, etc.)
+// are classified as 'moderate' and go through user approval instead.
 const UNSAFE_COMMAND_PATTERNS: RegExp[] = [
-	/\brm\s+(-[rRfFi]+\s+)?[^-]/,          // rm (with or without flags)
-	/\bmkdir\b/,                             // creating directories (side effect)
-	/\bmv\b/,                               // move/rename files
-	/\bcp\b/,                               // copy files
-	/\bchmod\b/,                            // change permissions
-	/\bchown\b/,                            // change ownership
+	/\brm\s+(-[rRfFi]+\s+)*(\/|~|\*|\.\.|[a-zA-Z]:\\)(\s|$)/, // rm targeting root, home, wildcard, or drive root
+	/\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+\//,           // rm -rf /...
+	/\brm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+\//,           // rm -fr /...
 	/\bsudo\b/,                             // privilege escalation
 	/\bsu\b/,                               // switch user
-	/\bkill\b/, /\bkillall\b/,             // kill processes
 	/\bshutdown\b/, /\breboot\b/,           // system control
-	/\bformat\b/, /\bdiskpart\b/,           // disk operations
-	/\bdrop\s+database\b/i,                 // DB destructive ops
-	/\btruncate\b/i,
+	/\bformat\s+[a-zA-Z]:/i, /\bdiskpart\b/i, // disk operations
+	/\bdd\s+if=/i, /\bmkfs\b/i,             // raw disk write / filesystem format
+	/\bdrop\s+(?:database|schema)\b/i,      // DB destructive ops
+	/\btruncate\s+table\b/i,
 	/\bexport\s+\w+=.*&.*\|/,              // complex shell chains with export
 	/\beval\b/,                             // eval (arbitrary code)
 	/\bcurl\s+.*\s*\|\s*(?:bash|sh|zsh)/,  // curl | bash pattern
 	/\bwget\s+.*\s*\|\s*(?:bash|sh|zsh)/,  // wget | bash pattern
-	/>(?!>)\s*\S/,                          // redirect (overwrite file)
-	/\bnpm\s+(?:install|uninstall|publish|deprecate|unpublish)\b/, // npm mutating
-	/\bpip\s+(?:install|uninstall)\b/,      // pip mutating
-	/\bgit\s+(?:push|reset|rebase|merge|cherry-pick|revert)\b/,   // git mutating
-	/\bgit\s+commit\b/,                     // git commit
+	/\bchmod\s+(-R\s+)?777\s+\//,          // chmod 777 /
 ]
 
 export type CommandRiskLevel = 'safe' | 'moderate' | 'destructive'

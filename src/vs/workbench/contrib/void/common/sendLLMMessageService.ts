@@ -87,15 +87,19 @@ export class LLMMessageService extends Disposable implements ILLMMessageService 
 		// .list()
 		this._register((this.channel.listen('onSuccess_list_ollama') satisfies Event<EventModelListOnSuccessParams<OllamaModelResponse>>)(e => {
 			this.listHooks.ollama.success[e.requestId]?.(e)
+			this._clearChannelHooks(e.requestId)
 		}))
 		this._register((this.channel.listen('onError_list_ollama') satisfies Event<EventModelListOnErrorParams<OllamaModelResponse>>)(e => {
 			this.listHooks.ollama.error[e.requestId]?.(e)
+			this._clearChannelHooks(e.requestId)
 		}))
 		this._register((this.channel.listen('onSuccess_list_openAICompatible') satisfies Event<EventModelListOnSuccessParams<OpenaiCompatibleModelResponse>>)(e => {
 			this.listHooks.openAICompat.success[e.requestId]?.(e)
+			this._clearChannelHooks(e.requestId)
 		}))
 		this._register((this.channel.listen('onError_list_openAICompatible') satisfies Event<EventModelListOnErrorParams<OpenaiCompatibleModelResponse>>)(e => {
 			this.listHooks.openAICompat.error[e.requestId]?.(e)
+			this._clearChannelHooks(e.requestId)
 		}))
 
 	}
@@ -186,12 +190,20 @@ export class LLMMessageService extends Disposable implements ILLMMessageService 
 		delete this.llmMessageHooks.onText[requestId]
 		delete this.llmMessageHooks.onFinalMessage[requestId]
 		delete this.llmMessageHooks.onError[requestId]
+		delete this.llmMessageHooks.onAbort[requestId]
 
 		delete this.listHooks.ollama.success[requestId]
 		delete this.listHooks.ollama.error[requestId]
 
 		delete this.listHooks.openAICompat.success[requestId]
 		delete this.listHooks.openAICompat.error[requestId]
+	}
+
+	override dispose(): void {
+		for (const requestId of Object.keys(this.llmMessageHooks.onAbort)) {
+			this.abort(requestId)
+		}
+		super.dispose()
 	}
 }
 

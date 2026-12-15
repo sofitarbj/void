@@ -281,15 +281,17 @@ const ApplyButtonsForTerminal = ({
 		try {
 			setIsShellRunning(true)
 			const terminalId = await terminalToolService.createPersistentTerminal({ cwd: null })
-			const { interrupt } = await terminalToolService.runCommand(
+			const { resPromise, interrupt } = await terminalToolService.runCommand(
 				codeStr,
 				{ type: 'persistent', persistentTerminalId: terminalId }
 			);
 			interruptToolRef.current = interrupt
 			metricsService.capture('Execute Shell', { length: codeStr.length })
+			await resPromise
 		} catch (e) {
-			setIsShellRunning(false)
 			console.error('Failed to execute in terminal:', e)
+		} finally {
+			setIsShellRunning(false)
 		}
 	}, [codeStr, uri, applyBoxId, metricsService, terminalToolService, isShellRunning])
 
@@ -337,33 +339,37 @@ const ApplyButtonsForEdit = ({
 	const isDisabled = !!isFeatureNameDisabled('Apply', settingsState) || !applyBoxId
 
 	const { currStreamStateRef, setApplying } = useApplyStreamState({ applyBoxId })
+	const isSubmittingRef = useRef(false)
 
 	const onClickSubmit = useCallback(async () => {
-		if (currStreamStateRef.current === 'streaming') return
+		if (currStreamStateRef.current === 'streaming' || isSubmittingRef.current) return
+		isSubmittingRef.current = true
+		try {
+			await editCodeService.callBeforeApplyOrEdit(uri)
 
-		await editCodeService.callBeforeApplyOrEdit(uri)
+			const [newApplyingUri, applyDonePromise] = editCodeService.startApplying({
+				from: 'ClickApply',
+				applyStr: codeStr,
+				uri: uri,
+				startBehavior: 'reject-conflicts',
+			}) ?? []
+			setApplying(newApplyingUri)
 
-		const [newApplyingUri, applyDonePromise] = editCodeService.startApplying({
-			from: 'ClickApply',
-			applyStr: codeStr,
-			uri: uri,
-			startBehavior: 'reject-conflicts',
-		}) ?? []
-		setApplying(newApplyingUri)
+			if (!applyDonePromise) {
+				notificationService.info(`Void Error: We couldn't run Apply here. ${uri === 'current' ? 'This Apply block wants to run on the current file, but you might not have a file open.' : `This Apply block wants to run on ${uri.fsPath}, but it might not exist.`}`)
+			}
 
-		if (!applyDonePromise) {
-			notificationService.info(`Void Error: We couldn't run Apply here. ${uri === 'current' ? 'This Apply block wants to run on the current file, but you might not have a file open.' : `This Apply block wants to run on ${uri.fsPath}, but it might not exist.`}`)
+			// catch any errors by interrupting the stream
+			applyDonePromise?.catch(e => {
+				const uri = getUriBeingApplied(applyBoxId)
+				if (uri) editCodeService.interruptURIStreaming({ uri: uri })
+				notificationService.info(`Void Error: There was a problem running Apply: ${e}.`)
+
+			})
+			metricsService.capture('Apply Code', { length: codeStr.length }) // capture the length only
+		} finally {
+			isSubmittingRef.current = false
 		}
-
-		// catch any errors by interrupting the stream
-		applyDonePromise?.catch(e => {
-			const uri = getUriBeingApplied(applyBoxId)
-			if (uri) editCodeService.interruptURIStreaming({ uri: uri })
-			notificationService.info(`Void Error: There was a problem running Apply: ${e}.`)
-
-		})
-		metricsService.capture('Apply Code', { length: codeStr.length }) // capture the length only
-
 	}, [setApplying, currStreamStateRef, editCodeService, codeStr, uri, applyBoxId, metricsService, notificationService])
 
 

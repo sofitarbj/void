@@ -62,7 +62,8 @@ export const idOfPersistentTerminalName = (name: string) => {
 
 	const match = name.match(/Void Agent \((\d+)\)/)
 	if (!match) return null
-	if (Number.isInteger(match[1]) && Number(match[1]) >= 1) return match[1]
+	const parsedId = Number(match[1])
+	if (Number.isInteger(parsedId) && parsedId >= 1) return match[1]
 	return null
 }
 
@@ -356,14 +357,25 @@ export class TerminalToolService extends Disposable implements ITerminalToolServ
 
 
 
-			// read result if timed out, since we didn't get it (could clean this code up but it's ok)
-			if (resolveReason?.type === 'timeout') {
-				const terminalId = isPersistent ? params.persistentTerminalId : params.terminalId
-				result = await this.readTerminal(terminalId)
-			}
-
-			if (!isPersistent) {
-				interrupt()
+			// read result if timed out, since we didn't get it
+			try {
+				if (resolveReason?.type === 'timeout') {
+					const terminalId = isPersistent ? params.persistentTerminalId : params.terminalId
+					if (terminal.xterm) {
+						try {
+							result = await this.readTerminal(terminalId)
+						} catch {
+							// Hidden or unrendered terminal may not have an xterm scrollback buffer
+							result = result || '(terminal output unavailable on timeout)'
+						}
+					} else {
+						result = result || '(terminal output unavailable on timeout)'
+					}
+				}
+			} finally {
+				if (!isPersistent) {
+					interrupt()
+				}
 			}
 
 			if (!resolveReason) throw new Error('Unexpected internal error: Promise.any should have resolved with a reason.')

@@ -113,6 +113,7 @@ class SmartContextService extends Disposable implements ISmartContextService {
 			return { recentMessages: messages, summary: '' };
 		}
 
+		// Group into atomic exchanges that never split an assistant message from its following tool results
 		const turns: { role: string; content: string }[][] = [];
 		let currentTurn: { role: string; content: string }[] = [];
 		for (const m of messages) {
@@ -124,6 +125,43 @@ class SmartContextService extends Disposable implements ISmartContextService {
 		}
 		if (currentTurn.length > 0) turns.push(currentTurn);
 
+		// Handle agent loops (few user turns, e.g. 1 user prompt followed by many assistant+tool steps)
+		if (turns.length <= 3 && messages.length > 10) {
+			const exchanges: { role: string; content: string }[][] = [];
+			let currentExchange: { role: string; content: string }[] = [];
+			for (const m of messages) {
+				if ((m.role === 'user' || m.role === 'assistant') && currentExchange.length > 0) {
+					exchanges.push(currentExchange);
+					currentExchange = [];
+				}
+				currentExchange.push(m);
+			}
+			if (currentExchange.length > 0) exchanges.push(currentExchange);
+
+			const keepRecentExchanges = Math.min(4, exchanges.length);
+			if (exchanges.length > keepRecentExchanges) {
+				const olderExchanges = exchanges.slice(0, -keepRecentExchanges);
+				const recentExchanges = exchanges.slice(-keepRecentExchanges);
+
+				const summaryParts = olderExchanges.map((ex, i) => {
+					const head = ex[0];
+					const toolCount = ex.filter(m => m.role === 'tool').length;
+					const snippet = head.content.slice(0, 100).replace(/\n/g, ' ');
+					const toolNote = toolCount > 0 ? ` [${toolCount} tool result(s)]` : '';
+					return `[Step ${i + 1}] ${head.role}: ${snippet}...${toolNote}`;
+				});
+
+				// Ensure recentMessages never starts with an orphan 'tool' message
+				let recentMessages = recentExchanges.flat();
+				while (recentMessages.length > 0 && recentMessages[0].role === 'tool') {
+					recentMessages = recentMessages.slice(1);
+				}
+
+				const summary = `<conversation_history_summary>\n${summaryParts.join('\n')}\n</conversation_history_summary>`;
+				return { recentMessages, summary };
+			}
+		}
+
 		const recentCount = Math.min(3, turns.length);
 		const recentTurns = turns.slice(-recentCount);
 		const olderTurns = turns.slice(0, -recentCount);
@@ -131,12 +169,19 @@ class SmartContextService extends Disposable implements ISmartContextService {
 		const summaryParts = olderTurns.map((turn, i) => {
 			const userMsg = turn.find(m => m.role === 'user');
 			const assistantMsg = turn.find(m => m.role === 'assistant');
+			const toolCount = turn.filter(m => m.role === 'tool').length;
 			const userSnippet = userMsg ? userMsg.content.slice(0, 80).replace(/\n/g, ' ') : '';
 			const assistantSnippet = assistantMsg ? assistantMsg.content.slice(0, 80).replace(/\n/g, ' ') : '';
-			return `[Turn ${i + 1}] User: ${userSnippet}... → Assistant: ${assistantSnippet}...`;
+			const toolNote = toolCount > 0 ? ` (${toolCount} tool call(s))` : '';
+			return `[Turn ${i + 1}] User: ${userSnippet}... → Assistant: ${assistantSnippet}...${toolNote}`;
 		});
 
-		const recentMessages = recentTurns.flat();
+		// Ensure recentMessages never starts with an orphan 'tool' message
+		let recentMessages = recentTurns.flat();
+		while (recentMessages.length > 0 && recentMessages[0].role === 'tool') {
+			recentMessages = recentMessages.slice(1);
+		}
+
 		const summary = summaryParts.length > 0
 			? `<conversation_history_summary>\n${summaryParts.join('\n')}\n</conversation_history_summary>`
 			: '';

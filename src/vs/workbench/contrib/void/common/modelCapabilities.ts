@@ -1664,7 +1664,7 @@ const codeenModelOptions = {
 		reasoningCapabilities: { supportsReasoning: true, canTurnOffReasoning: true, canIOReasoning: true, openSourceThinkTags: ['<think>', '</think>'] },
 	},
 	'codeen-free': {
-		contextWindow: 32_768,
+		contextWindow: 131_072,
 		reservedOutputTokenSpace: 4_096,
 		cost: { input: 0, output: 0 },
 		downloadable: false,
@@ -1690,7 +1690,7 @@ const codeenSettings: VoidStaticProviderInfo = {
 	modelOptionsFallback: (modelName) => {
 		const res = extensiveModelOptionsFallback(modelName)
 		if (res) {
-			if (res.specialToolFormat === 'gemini-style') {
+			if (res.specialToolFormat === 'gemini-style' || res.specialToolFormat === 'anthropic-style') {
 				res.specialToolFormat = 'openai-style'
 			}
 			if (res.supportsSystemMessage && !res.specialToolFormat) {
@@ -2003,7 +2003,7 @@ export const getReservedOutputTokenSpace = (providerName: ProviderName, modelNam
 		reasoningCapabilities,
 		reservedOutputTokenSpace,
 	} = getModelCapabilities(providerName, modelName, opts.overridesOfModel)
-	return opts.isReasoningEnabled && reasoningCapabilities ? reasoningCapabilities.reasoningReservedOutputTokenSpace : reservedOutputTokenSpace
+	return (opts.isReasoningEnabled && reasoningCapabilities ? reasoningCapabilities.reasoningReservedOutputTokenSpace : undefined) ?? reservedOutputTokenSpace
 }
 
 // used to force reasoning state (complex) into something simple we can just read from when sending a message

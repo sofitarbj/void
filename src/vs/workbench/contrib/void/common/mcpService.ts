@@ -210,14 +210,16 @@ class MCPService extends Disposable implements IMCPService {
 			const propertyValues = inputSchema.properties[paramName];
 
 			// Check if propertyValues is not an object
-			if (typeof propertyValues !== 'object') {
+			if (!propertyValues || typeof propertyValues !== 'object') {
 				console.warn(`Invalid property value for ${paramName}: expected object, got ${typeof propertyValues}`);
 				return; // in forEach the return is equivalent to continue
 			}
 
 			// Add the parameter to the params object
 			params[paramName] = {
-				description: JSON.stringify(propertyValues.description || '', null, 2) || '',
+				description: typeof propertyValues.description === 'string'
+					? propertyValues.description
+					: (propertyValues.description ? JSON.stringify(propertyValues.description) : ''),
 			}
 		});
 		return params;
@@ -246,8 +248,8 @@ class MCPService extends Disposable implements IMCPService {
 			const fileContent = await this.fileService.readFile(mcpConfigUri);
 			const contentString = fileContent.value.toString();
 			const configFileJson = JSON.parse(contentString);
-			if (!configFileJson.mcpServers) {
-				throw new Error('Missing mcpServers property');
+			if (!configFileJson || typeof configFileJson !== 'object' || !configFileJson.mcpServers || typeof configFileJson.mcpServers !== 'object' || Array.isArray(configFileJson.mcpServers)) {
+				throw new Error('Missing or invalid mcpServers object property');
 			}
 			return configFileJson as MCPConfigFileJSON;
 		} catch (error) {
@@ -288,13 +290,13 @@ class MCPService extends Disposable implements IMCPService {
 		}
 		const updatedServerNames = Object.keys(newConfigFileJSON.mcpServers).filter(serverName => !addedServerNames.includes(serverName) && !removedServerNames.includes(serverName))
 
-		this.channel.call('refreshMCPServers', {
+		await this.channel.call('refreshMCPServers', {
 			mcpConfigFileJSON: newConfigFileJSON,
 			addedServerNames,
 			removedServerNames,
 			updatedServerNames,
 			userStateOfName: this.voidSettingsService.state.mcpUserStateOfName,
-		})
+		}).catch(err => console.error('Error refreshing MCP servers:', err))
 	}
 
 	stringifyResult(result: RawMCPToolCall): string {
@@ -318,16 +320,24 @@ class MCPService extends Disposable implements IMCPService {
 		this._setMCPServerState(serverName, { status: 'loading', tools: [] })
 
 		await this.voidSettingsService.setMCPServerState(serverName, { isOn });
-		this.channel.call('toggleMCPServer', { serverName, isOn })
+		await this.channel.call('toggleMCPServer', { serverName, isOn }).catch(err => console.error('Error toggling MCP server:', err))
 	}
 
 
 	public async callMCPTool(toolData: MCPToolCallParams): Promise<{ result: RawMCPToolCall }> {
 		const result = await this.channel.call<RawMCPToolCall>('callTool', toolData);
+		if (!result) {
+			throw new Error(`Error: No response received from MCP server "${toolData.serverName}" for tool "${toolData.toolName}"`)
+		}
 		if (result.event === 'error') {
 			throw new Error(`Error: ${result.text}`)
 		}
 		return { result };
+	}
+
+	override dispose(): void {
+		this.channel.call('closeAllMCPServers').catch(() => { });
+		super.dispose();
 	}
 
 	// public getMCPToolFns(): MCPToolResultType {

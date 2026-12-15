@@ -20,33 +20,23 @@ export const extractReasoningWrapper = (
 	const [openTag, closeTag] = thinkTags
 	if (!openTag || !closeTag) throw new Error(`thinkTags must not be empty if provided. Got ${JSON.stringify(thinkTags)}.`)
 
-	const splitReasoning = (rawFullText: string, externalReasoning: string, isFinal: boolean): { fullText: string, fullReasoning: string, holdForPartialTag: boolean } => {
+	const splitReasoning = (rawFullText: string, externalReasoning: string, isFinal: boolean): { fullText: string, fullReasoning: string } => {
 		let fullText = ''
 		let extractedReasoning = ''
 		let cursor = 0
 		let inThink = false
-
-		// If the model emitted a closing </think> before any opening <think> (e.g. prompt prefilled <think>),
-		// treat everything before that first </think> as reasoning so it never leaks into the answer.
-		const firstOpen = rawFullText.indexOf(openTag)
-		const firstClose = rawFullText.indexOf(closeTag)
-		if (firstClose !== -1 && (firstOpen === -1 || firstClose < firstOpen)) {
-			extractedReasoning += rawFullText.slice(0, firstClose)
-			cursor = firstClose + closeTag.length
-		}
 
 		while (cursor < rawFullText.length) {
 			if (!inThink) {
 				const openIdx = rawFullText.indexOf(openTag, cursor)
 				if (openIdx === -1) {
 					const rest = rawFullText.slice(cursor)
-					if (!isFinal && endsWithAnyPrefixOf(rest, openTag)) {
-						return { fullText: fullText + rest, fullReasoning: externalReasoning || extractedReasoning, holdForPartialTag: true }
-					}
-					// Avoid flashing pre-close reasoning if the stream starts without <think> and hasn't emitted </think> yet,
-					// or if a partial </think> is at the end.
-					if (!isFinal && endsWithAnyPrefixOf(rest, closeTag)) {
-						return { fullText: fullText + rest, fullReasoning: externalReasoning || extractedReasoning, holdForPartialTag: true }
+					if (!isFinal) {
+						const partialOpen = endsWithAnyPrefixOf(rest, openTag)
+						if (partialOpen && partialOpen !== openTag) {
+							fullText += rest.slice(0, rest.length - partialOpen.length)
+							break
+						}
 					}
 					fullText += rest
 					break
@@ -63,7 +53,7 @@ export const extractReasoningWrapper = (
 						const partialClose = endsWithAnyPrefixOf(rest, closeTag)
 						if (partialClose && partialClose !== closeTag) {
 							extractedReasoning += rest.slice(0, rest.length - partialClose.length)
-							return { fullText, fullReasoning: externalReasoning || extractedReasoning, holdForPartialTag: true }
+							break
 						}
 					}
 					extractedReasoning += rest
@@ -75,16 +65,21 @@ export const extractReasoningWrapper = (
 			}
 		}
 
-		const fullReasoning = externalReasoning && extractedReasoning
-			? `${externalReasoning}\n${extractedReasoning}`
-			: (externalReasoning || extractedReasoning)
+		let fullReasoning: string
+		if (externalReasoning && extractedReasoning) {
+			fullReasoning = externalReasoning.trim() === extractedReasoning.trim()
+				? externalReasoning
+				: `${externalReasoning}\n${extractedReasoning}`
+		}
+		else {
+			fullReasoning = externalReasoning || extractedReasoning
+		}
 
-		return { fullText, fullReasoning, holdForPartialTag: false }
+		return { fullText, fullReasoning }
 	}
 
 	const newOnText: OnText = ({ fullText: rawFullText, fullReasoning: externalReasoning, ...p }) => {
-		const { fullText, fullReasoning, holdForPartialTag } = splitReasoning(rawFullText, externalReasoning, false)
-		if (holdForPartialTag) return
+		const { fullText, fullReasoning } = splitReasoning(rawFullText, externalReasoning, false)
 		onText({ ...p, fullText, fullReasoning })
 	}
 

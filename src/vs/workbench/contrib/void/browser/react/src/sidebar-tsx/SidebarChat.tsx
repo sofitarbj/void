@@ -129,23 +129,12 @@ export const IconLoading = ({ className = '' }: { className?: string }) => {
 	const [loadingText, setLoadingText] = useState('.');
 
 	useEffect(() => {
-		let intervalId;
+		const intervalId = setInterval(() => {
+			setLoadingText(prev => prev === '...' ? '.' : prev + '.');
+		}, 300);
 
-		// Function to handle the animation
-		const toggleLoadingText = () => {
-			if (loadingText === '...') {
-				setLoadingText('.');
-			} else {
-				setLoadingText(loadingText + '.');
-			}
-		};
-
-		// Start the animation loop
-		intervalId = setInterval(toggleLoadingText, 300);
-
-		// Cleanup function to clear the interval when component unmounts
 		return () => clearInterval(intervalId);
-	}, [loadingText, setLoadingText]);
+	}, []);
 
 	return <div className={`${className}`}>{loadingText}</div>;
 
@@ -587,9 +576,6 @@ export const VoidChatArea: React.FC<VoidChatAreaProps> = ({
 			<div className='flex flex-row justify-between items-center gap-1 pt-1'>
 				{showModelDropdown && (
 					<div className='flex items-center flex-wrap gap-x-1.5 gap-y-1 text-nowrap'>
-						{featureName === 'Chat' && (
-							<ChatModeDropdown className='text-xs text-text-secondary bg-surface-elevated hover:bg-surface-hover rounded-sm py-0.5 px-2 transition-colors' />
-						)}
 						<ModelDropdown
 							featureName={featureName}
 							className='text-xs text-text-secondary bg-surface-elevated hover:bg-surface-hover rounded-sm py-0.5 px-2 transition-colors'
@@ -2163,41 +2149,54 @@ const CommandTool = ({ toolMessage, type, threadId }: { threadId: string } & ({
 	const componentParams: ToolHeaderParams = { title, desc1, desc1Info: undefined, isError, icon, isRejected, }
 
 
-	const effect = async () => {
+	useEffect(() => {
 		if (streamState?.isRunning !== 'tool') return
 		if (type !== 'run_command' || toolMessage.type !== 'running_now') return;
 
-		// wait for the interruptor so we know it's running
+		let cancelled = false;
+		let cleanup: (() => void) | undefined;
 
-		await streamState?.interrupt
-		const container = divRef.current;
-		if (!container) return;
+		const attachTerminal = async () => {
+			// wait for the interruptor so we know it's running
+			await streamState?.interrupt;
+			if (cancelled) return;
 
-		const terminal = terminalToolsService.getTemporaryTerminal(toolMessage.params.terminalId);
-		if (!terminal) return;
+			const container = divRef.current;
+			if (!container) return;
 
-		try {
-			terminal.attachToElement(container);
-			terminal.setVisible(true)
-		} catch {
-		}
+			const terminal = terminalToolsService.getTemporaryTerminal(toolMessage.params.terminalId);
+			if (!terminal) return;
 
-		// Listen for size changes of the container and keep the terminal layout in sync.
-		const resizeObserver = new ResizeObserver((entries) => {
-			const height = entries[0].borderBoxSize[0].blockSize;
-			const width = entries[0].borderBoxSize[0].inlineSize;
-			if (typeof terminal.layout === 'function') {
-				terminal.layout({ width, height });
+			try {
+				terminal.attachToElement(container);
+				terminal.setVisible(true);
+			} catch {
 			}
-		});
 
-		resizeObserver.observe(container);
-		return () => { terminal.detachFromElement(); resizeObserver?.disconnect(); }
-	}
+			// Listen for size changes of the container and keep the terminal layout in sync.
+			const resizeObserver = new ResizeObserver((entries) => {
+				const height = entries[0].borderBoxSize[0].blockSize;
+				const width = entries[0].borderBoxSize[0].inlineSize;
+				if (typeof terminal.layout === 'function') {
+					terminal.layout({ width, height });
+				}
+			});
 
-	useEffect(() => {
-		effect()
-	}, [terminalToolsService, toolMessage, toolMessage.type, type]);
+			resizeObserver.observe(container);
+			cleanup = () => { terminal.detachFromElement(); resizeObserver.disconnect(); };
+			if (cancelled) {
+				cleanup();
+				cleanup = undefined;
+			}
+		};
+
+		void attachTerminal();
+
+		return () => {
+			cancelled = true;
+			cleanup?.();
+		};
+	}, [terminalToolsService, toolMessage, toolMessage.type, type, streamState?.isRunning, streamState?.interrupt]);
 
 	if (toolMessage.type === 'success') {
 		const { result } = toolMessage
@@ -3265,7 +3264,7 @@ function groupMessagesForTimeline(messages: ChatMessage[]): TimelineGroup[] {
 			const isFollowedByTool = nextMsg && (nextMsg.role === 'tool' || (nextMsg as any).role === 'interrupted_streaming_tool')
 			const content = msg.displayContent?.trim() || ''
 
-			if (isFollowedByTool || isIntentMessage(msg, nextMsg)) {
+			if (isFollowedByTool) {
 				// Encapsuler dans un bloc de réflexion (Thought for Xs >)
 				const thoughtText = (msg.reasoning ? msg.reasoning + '\n\n' : '') + content
 				if (thoughtText.trim()) {
@@ -3731,7 +3730,7 @@ export const SidebarChat = () => {
 		})
 	}, [previousMessages, threadId, currCheckpointIdx, isRunning])
 
-	const streamingChatIdx = previousMessagesHTML.length
+	const streamingChatIdx = previousMessages.length
 	const currStreamingMessageHTML = reasoningSoFar || displayContentSoFar || isRunning ?
 		<ChatBubble
 			key={'curr-streaming-msg'}

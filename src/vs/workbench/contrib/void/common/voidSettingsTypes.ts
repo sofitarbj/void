@@ -128,7 +128,7 @@ export const displayInfoOfProviderName = (providerName: ProviderName): DisplayIn
 
 export const subTextMdOfProviderName = (providerName: ProviderName): string => {
 
-	if (providerName === 'codeen') return 'Codeen AI Gateway (`https://api-codeen.peyonpeu.com/v1`). OpenAI-compatible `/chat/completions` endpoint with `codeen-coder`, `codeen-free`, and `auto`.'
+	if (providerName === 'codeen') return 'Built-in Codeen AI Engine — managed automatically with `codeen-coder`, `codeen-free`, and `auto`.'
 	if (providerName === 'anthropic') return 'Get your [API Key here](https://console.anthropic.com/settings/keys).'
 	if (providerName === 'openAI') return 'Get your [API Key here](https://platform.openai.com/api-keys).'
 	if (providerName === 'deepseek') return 'Get your [API Key here](https://platform.deepseek.com/api_keys).'
@@ -275,7 +275,7 @@ const modelInfoOfDefaultModelNames = (defaultModelNames: string[]): { models: Vo
 		models: defaultModelNames.map((modelName, i) => ({
 			modelName,
 			type: 'default',
-			isHidden: defaultModelNames.length >= 10, // hide all models if there are a ton of them, and make user enable them individually
+			isHidden: defaultModelNames.length > 12, // hide all models if there are a ton of them, and make user enable them individually
 		}))
 	}
 }

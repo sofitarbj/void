@@ -21,8 +21,24 @@ import { MAX_CHILDREN_URIs_PAGE, MAX_FILE_CHARS_PAGE, MAX_TERMINAL_BG_COMMAND_TI
 import { IVoidSettingsService } from '../common/voidSettingsService.js'
 import { generateUuid } from '../../../../base/common/uuid.js'
 import { ISkillService } from './skillService.js'
+import { ISystemDocsService } from './systemDocsService.js'
+import { IChatThreadService } from './chatThreadService.js'
 import { PolicyEngine, isPathInWorkspace, Policy } from '../common/agent/policyEngine.js';
 import { classifyCommand } from '../common/securityUtils.js';
+
+const isPrivateOrLocalHostname = (hostname: string): boolean => {
+	const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+	if (h === 'localhost' || h === '::1' || h === '0.0.0.0' || h.endsWith('.local') || h.endsWith('.internal')) return true;
+	const ipv4Match = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+	if (ipv4Match) {
+		const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+		if (a === 127 || a === 10 || a === 0) return true;
+		if (a === 169 && b === 254) return true; // cloud metadata / link-local
+		if (a === 172 && b >= 16 && b <= 31) return true;
+		if (a === 192 && b === 168) return true;
+	}
+	return false;
+}
 
 
 // tool use for AI
@@ -158,6 +174,7 @@ export class ToolsService implements IToolsService {
 		@IMarkerService private readonly markerService: IMarkerService,
 		@IVoidSettingsService private readonly voidSettingsService: IVoidSettingsService,
 		@ISkillService private readonly skillService: ISkillService,
+		@ISystemDocsService private readonly systemDocsService: ISystemDocsService,
 	) {
 		const queryBuilder = instantiationService.createInstance(QueryBuilder);
 
@@ -190,13 +207,14 @@ export class ToolsService implements IToolsService {
 			search_pathnames_only: (params: RawToolParamsObj) => {
 				const {
 					query: queryUnknown,
-					search_in_folder: includeUnknown,
+					include_pattern: includePatternUnknown,
+					search_in_folder: searchInFolderFallback,
 					page_number: pageNumberUnknown
 				} = params
 
 				const queryStr = validateStr('query', queryUnknown)
 				const pageNumber = validatePageNum(pageNumberUnknown)
-				const includePattern = validateOptionalStr('include_pattern', includeUnknown)
+				const includePattern = validateOptionalStr('include_pattern', includePatternUnknown ?? searchInFolderFallback)
 
 				return { query: queryStr, includePattern, pageNumber }
 
@@ -553,9 +571,8 @@ export class ToolsService implements IToolsService {
 				return { result: { success: true } }
 			},
 			ask_user_question: async ({ question, options, allowFreeText }) => {
-				// This tool suspends execution — the result will be provided by the user
-				// The interruptTool mechanism in chatThreadService handles this
-				return { result: { userResponse: '' }, interruptTool: true } as any
+				// Return a clean result structure without invalid boolean interruptTool
+				return { result: { userResponse: 'Waiting for user response.' } }
 			},
 			invoke_skill: async ({ skillName }) => {
 				if (skillName === 'list') {
@@ -571,7 +588,9 @@ export class ToolsService implements IToolsService {
 			search_web: async ({ query }) => {
 				try {
 					const encoded = encodeURIComponent(query)
-					const resp = await fetch(`https://api.duckduckgo.com/?q=${encoded}&format=json&no_html=1&skip_disambig=1`)
+					const resp = await fetch(`https://api.duckduckgo.com/?q=${encoded}&format=json&no_html=1&skip_disambig=1`, {
+						signal: AbortSignal.timeout(15_000),
+					})
 					const data = await resp.json()
 					const results: string[] = []
 					if (data.AbstractText) results.push(`Summary: ${data.AbstractText}`)
@@ -586,8 +605,23 @@ export class ToolsService implements IToolsService {
 				}
 			},
 			read_url_content: async ({ url }) => {
+				let parsedUrl: URL
 				try {
-					const resp = await fetch(url, { headers: { 'User-Agent': 'VoidIDE/1.0' } })
+					parsedUrl = new URL(url)
+				} catch {
+					throw new Error(`Invalid URL: ${url}`)
+				}
+				if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+					throw new Error(`Unsupported URL protocol: ${parsedUrl.protocol}`)
+				}
+				if (isPrivateOrLocalHostname(parsedUrl.hostname)) {
+					throw new Error(`[Codeen Security] SSRF blocked: access to private/local address "${parsedUrl.hostname}" is not allowed.`)
+				}
+				try {
+					const resp = await fetch(url, {
+						headers: { 'User-Agent': 'VoidIDE/1.0' },
+						signal: AbortSignal.timeout(15_000),
+					})
 					if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${resp.statusText}`)
 					const html = await resp.text()
 					// Simple HTML to text extraction
@@ -604,23 +638,18 @@ export class ToolsService implements IToolsService {
 				}
 			},
 			create_system_doc: async ({ type, title, content }) => {
-				try {
-					const systemDocsService = instantiationService.invokeFunction(accessor => accessor.get('ISystemDocsService' as any)) as any
-					const chatThreadsService = instantiationService.invokeFunction(accessor => accessor.get('IChatThreadService' as any)) as any
-					const threadId = chatThreadsService.state.currentThreadId
-					const doc = await systemDocsService.createDoc({
-						type: type as any,
-						title,
-						content,
-						threadId,
-					})
-					const workspace = workspaceContextService.getWorkspace()
-					const rootPath = workspace.folders[0]?.uri.fsPath || ''
-					const relativePath = `.void/docs/${type}_${doc.id.slice(0, 8)}.md`
-					return { result: { docId: doc.id, filePath: `${rootPath}/${relativePath}` } }
-				} catch (e) {
-					return { result: { docId: '', filePath: `Failed to create system doc: ${e}` } }
-				}
+				const chatThreadsService = instantiationService.invokeFunction(accessor => accessor.get(IChatThreadService))
+				const threadId = chatThreadsService.state.currentThreadId
+				const doc = await this.systemDocsService.createDoc({
+					type: type as any,
+					title,
+					content,
+					threadId,
+				})
+				const workspace = workspaceContextService.getWorkspace()
+				const rootPath = workspace.folders[0]?.uri.fsPath || ''
+				const relativePath = `.void/docs/${type}_${doc.id.slice(0, 8)}.md`
+				return { result: { docId: doc.id, filePath: `${rootPath}/${relativePath}` } }
 			},
 		}
 
@@ -816,6 +845,36 @@ export class ToolsService implements IToolsService {
 				tool: 'get_dir_tree',
 				decision: 'DENY',
 				when: (args) => args.uri && !getWorkspaces().some(ws => isPathInWorkspace(args.uri.fsPath, ws))
+			},
+			{
+				name: 'block_outside_search_in_file',
+				tool: 'search_in_file',
+				decision: 'DENY',
+				when: (args) => args.uri && !getWorkspaces().some(ws => isPathInWorkspace(args.uri.fsPath, ws))
+			},
+			{
+				name: 'block_outside_search_for_files',
+				tool: 'search_for_files',
+				decision: 'DENY',
+				when: (args) => args.searchInFolder && !getWorkspaces().some(ws => isPathInWorkspace(args.searchInFolder.fsPath, ws))
+			},
+			{
+				name: 'block_outside_read_lint_errors',
+				tool: 'read_lint_errors',
+				decision: 'DENY',
+				when: (args) => args.uri && !getWorkspaces().some(ws => isPathInWorkspace(args.uri.fsPath, ws))
+			},
+			{
+				name: 'block_outside_run_command_cwd',
+				tool: 'run_command',
+				decision: 'DENY',
+				when: (args) => Boolean(args.cwd) && !getWorkspaces().some(ws => isPathInWorkspace(args.cwd, ws))
+			},
+			{
+				name: 'block_outside_open_terminal_cwd',
+				tool: 'open_persistent_terminal',
+				decision: 'DENY',
+				when: (args) => Boolean(args.cwd) && !getWorkspaces().some(ws => isPathInWorkspace(args.cwd, ws))
 			},
 
 			// 3. Bloquer automatiquement toute commande destructive (rm -rf, format, drop db, etc.)

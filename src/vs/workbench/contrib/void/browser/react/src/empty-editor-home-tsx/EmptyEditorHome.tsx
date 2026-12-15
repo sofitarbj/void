@@ -6,6 +6,7 @@
 import React, { useEffect, useState } from 'react';
 import { useAccessor, useIsDark } from '../util/services.js';
 import { VOID_CTRL_L_ACTION_ID } from '../../../actionIDs.js';
+import { os } from '../../../../common/helpers/systemInfo.js';
 import { CodeenLogoFull, CODEEN_ID_SVG } from '../util/CodeenWordmark.js';
 import {
 	FolderOpen,
@@ -171,7 +172,7 @@ export const EmptyEditorHome = () => {
 									className="font-semibold text-sm text-on-surface"
 									style={{ fontFamily: 'Outfit, sans-serif' }}
 								>
-									Quick Actions
+									Actions rapides
 								</span>
 							</div>
 
@@ -188,15 +189,15 @@ export const EmptyEditorHome = () => {
 										</div>
 										<div className="flex flex-col min-w-0">
 											<span className="text-sm font-medium text-on-surface group-hover:text-primary transition-colors">
-												Open Folder / Workspace
+												Ouvrir un dossier / espace de travail
 											</span>
 											<span className="text-xs text-text-muted truncate">
-												Choose existing directory on your filesystem
+												Sélectionner un répertoire existant sur votre machine
 											</span>
 										</div>
 									</div>
 									<div className="flex items-center gap-1 font-mono text-[10px] text-text-secondary bg-surface-panel px-2 py-1 rounded shadow-sm border border-border-hairline shrink-0 ml-2">
-										<span>{getKeyLabel('workbench.action.files.openFolder', 'Ctrl+O')}</span>
+										<span>{getKeyLabel('workbench.action.files.openFolder', os === 'mac' ? '⌘O' : 'Ctrl+K Ctrl+O')}</span>
 									</div>
 								</button>
 
@@ -212,16 +213,18 @@ export const EmptyEditorHome = () => {
 										</div>
 										<div className="flex flex-col min-w-0">
 											<span className="text-sm font-medium text-on-surface group-hover:text-primary transition-colors">
-												Clone Git Repository
+												Cloner un dépôt Git
 											</span>
 											<span className="text-xs text-text-muted truncate">
-												Clone from GitHub, GitLab, or remote URL
+												Cloner depuis GitHub, GitLab ou une URL distante
 											</span>
 										</div>
 									</div>
-									<div className="flex items-center gap-1 font-mono text-[10px] text-text-secondary bg-surface-panel px-2 py-1 rounded shadow-sm border border-border-hairline shrink-0 ml-2">
-										<span>{getKeyLabel('git.clone', 'Ctrl+Shift+G')}</span>
-									</div>
+									{getKeyLabel('git.clone') && (
+										<div className="flex items-center gap-1 font-mono text-[10px] text-text-secondary bg-surface-panel px-2 py-1 rounded shadow-sm border border-border-hairline shrink-0 ml-2">
+											<span>{getKeyLabel('git.clone')}</span>
+										</div>
+									)}
 								</button>
 
 								{/* Item: Scratchpad */}
@@ -236,22 +239,22 @@ export const EmptyEditorHome = () => {
 										</div>
 										<div className="flex flex-col min-w-0">
 											<span className="text-sm font-medium text-on-surface group-hover:text-primary transition-colors">
-												New Scratchpad File
+												Nouveau fichier brouillon
 											</span>
 											<span className="text-xs text-text-muted truncate">
-												Create an ephemeral in-memory draft buffer
+												Créer un fichier temporaire en mémoire
 											</span>
 										</div>
 									</div>
 									<div className="flex items-center gap-1 font-mono text-[10px] text-text-secondary bg-surface-panel px-2 py-1 rounded-sm shadow-sm border border-border-hairline shrink-0 ml-2">
-										<span>{getKeyLabel('workbench.action.files.newUntitledFile', 'Ctrl+N')}</span>
+										<span>{getKeyLabel('workbench.action.files.newUntitledFile', os === 'mac' ? '⌘N' : 'Ctrl+N')}</span>
 									</div>
 								</button>
 
 								{/* Item: Coder avec l'IA */}
 								<CodeWithAICard
 									onClick={handleOpenAIChat}
-									keyLabel={getKeyLabel(VOID_CTRL_L_ACTION_ID, 'Ctrl+L')}
+									keyLabel={getKeyLabel(VOID_CTRL_L_ACTION_ID, os === 'mac' ? '⌘L' : 'Ctrl+L')}
 								/>
 							</div>
 						</div>
@@ -259,7 +262,7 @@ export const EmptyEditorHome = () => {
 
 					{/* Footer minimaliste et épuré */}
 					<div className="mt-10 flex items-center justify-center gap-3 text-center font-mono text-[11px] text-text-muted relative z-10">
-						<span className="text-text-secondary font-medium">Codeen v1.99.3</span>
+						<span className="text-text-secondary font-medium">Codeen IDE</span>
 						<span className="text-border-subtle">·</span>
 						<span
 							onClick={() => commandService.executeCommand('workbench.action.openDocumentation')}

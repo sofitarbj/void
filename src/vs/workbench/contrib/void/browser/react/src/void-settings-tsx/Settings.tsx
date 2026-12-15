@@ -223,22 +223,26 @@ const SimpleModelSettingsDialog = ({
 	onClose: () => void;
 	modelInfo: { modelName: string; providerName: ProviderName; type: 'autodetected' | 'custom' | 'default' } | null;
 }) => {
-	if (!isOpen || !modelInfo) return null;
-
-	const { modelName, providerName, type } = modelInfo;
 	const accessor = useAccessor()
 	const settingsState = useSettingsState()
 	const mouseDownInsideModal = useRef(false); // Ref to track mousedown origin
 	const settingsStateService = accessor.get('IVoidSettingsService')
 
+	const modelName = modelInfo?.modelName ?? '';
+	const providerName = modelInfo?.providerName;
+	const type = modelInfo?.type ?? 'default';
+
 	// current overrides and defaults
-	const defaultModelCapabilities = getModelCapabilities(providerName, modelName, undefined);
-	const currentOverrides = settingsState.overridesOfModel?.[providerName]?.[modelName] ?? undefined;
-	const { recognizedModelName, isUnrecognizedModel } = defaultModelCapabilities
+	const defaultModelCapabilities = providerName ? getModelCapabilities(providerName, modelName, undefined) : undefined;
+	const currentOverrides = providerName ? (settingsState.overridesOfModel?.[providerName]?.[modelName] ?? undefined) : undefined;
+	const recognizedModelName = defaultModelCapabilities?.recognizedModelName;
+	const isUnrecognizedModel = defaultModelCapabilities?.isUnrecognizedModel ?? true;
 
 	// Create the placeholder with the default values for allowed keys
 	const partialDefaults: Partial<ModelOverrides> = {};
-	for (const k of modelOverrideKeys) { if (defaultModelCapabilities[k]) partialDefaults[k] = defaultModelCapabilities[k] as any; }
+	if (defaultModelCapabilities) {
+		for (const k of modelOverrideKeys) { if (defaultModelCapabilities[k]) partialDefaults[k] = defaultModelCapabilities[k] as any; }
+	}
 	const placeholder = JSON.stringify(partialDefaults, null, 2);
 
 	const [overrideEnabled, setOverrideEnabled] = useState<boolean>(() => !!currentOverrides);
@@ -249,11 +253,13 @@ const SimpleModelSettingsDialog = ({
 
 	// reset when dialog toggles
 	useEffect(() => {
-		if (!isOpen) return;
+		if (!isOpen || !providerName) return;
 		const cur = settingsState.overridesOfModel?.[providerName]?.[modelName];
 		setOverrideEnabled(!!cur);
 		setErrorMsg(null);
 	}, [isOpen, providerName, modelName, settingsState.overridesOfModel, placeholder]);
+
+	if (!isOpen || !modelInfo || !providerName) return null;
 
 	const onSave = async () => {
 		// if disabled override, reset overrides
@@ -628,15 +634,16 @@ const ProviderSetting = ({ providerName, settingName, subTextMd }: { providerNam
 	const settingsState = useSettingsState()
 
 	const settingValue = settingsState.settingsOfProvider[providerName][settingName] as string // this should always be a string in this component
-	if (typeof settingValue !== 'string') {
-		console.log('Error: Provider setting had a non-string value.')
-		return
-	}
 
 	// Create a stable callback reference using useCallback with proper dependencies
 	const handleChangeValue = useCallback((newVal: string) => {
 		voidSettingsService.setSettingOfProvider(providerName, settingName, newVal)
 	}, [voidSettingsService, providerName, settingName]);
+
+	if (typeof settingValue !== 'string') {
+		console.log('Error: Provider setting had a non-string value.')
+		return null
+	}
 
 	return <ErrorBoundary>
 		<div className='my-1'>
@@ -731,17 +738,29 @@ export const SettingsForProvider = ({ providerName, showProviderTitle, showProvi
 		</div>
 
 		<div className='px-0'>
-			{/* settings besides models (e.g. api key) */}
-			{settingNames.map((settingName, i) => {
+			{providerName === 'codeen' ? (
+				<div className='my-2 p-3 rounded-sm border border-primary/30 bg-primary/5 flex flex-col gap-1'>
+					<div className='flex items-center gap-2'>
+						<span className='w-2 h-2 rounded-full bg-primary' />
+						<span className='text-xs font-semibold text-primary'>Built-in Codeen AI Engine — Managed automatically</span>
+					</div>
+					<div className='opacity-75 text-xs'>
+						<ChatMarkdownRender string={subTextMdOfProviderName(providerName)} chatMessageLocation={undefined} />
+					</div>
+				</div>
+			) : (
+				/* settings besides models (e.g. api key) */
+				settingNames.map((settingName, i) => {
 
-				return <ProviderSetting
-					key={settingName}
-					providerName={providerName}
-					settingName={settingName}
-					subTextMd={i !== settingNames.length - 1 ? null
-						: <ChatMarkdownRender string={subTextMdOfProviderName(providerName)} chatMessageLocation={undefined} />}
-				/>
-			})}
+					return <ProviderSetting
+						key={settingName}
+						providerName={providerName}
+						settingName={settingName}
+						subTextMd={i !== settingNames.length - 1 ? null
+							: <ChatMarkdownRender string={subTextMdOfProviderName(providerName)} chatMessageLocation={undefined} />}
+					/>
+				})
+			)}
 
 			{showProviderSuggestions && needsModel ?
 				providerName === 'ollama' ?
@@ -1294,9 +1313,23 @@ export const Settings = () => {
 			downloadName = 'codeen-chats.json'
 		}
 		else if (t === 'Settings') {
-			// Export user settings
-			dataStr = JSON.stringify(voidSettingsService.state, null, 2)
+			// Export user settings with API keys redacted to prevent plaintext secret leaks
+			const sanitizedSettingsOfProvider = Object.fromEntries(
+				Object.entries(voidSettingsService.state.settingsOfProvider).map(([providerKey, providerVal]) => {
+					const cloned = { ...providerVal } as Record<string, unknown>
+					if ('apiKey' in cloned && typeof cloned.apiKey === 'string') {
+						cloned.apiKey = ''
+					}
+					return [providerKey, cloned]
+				})
+			)
+			const sanitizedState = {
+				...voidSettingsService.state,
+				settingsOfProvider: sanitizedSettingsOfProvider,
+			}
+			dataStr = JSON.stringify(sanitizedState, null, 2)
 			downloadName = 'codeen-settings.json'
+			notificationService.info('Settings exported (API keys redacted for security).')
 		}
 		else {
 			dataStr = ''
@@ -1554,7 +1587,7 @@ export const Settings = () => {
 														className='hover:brightness-110'
 														data-tooltip-id='void-tooltip'
 														data-tooltip-content='We recommend using the largest qwen2.5-coder model you can with Ollama (try qwen2.5-coder:3b).'
-														data-tooltip-class-name='void-max-w-[20px]'
+														data-tooltip-class-name='void-max-w-[300px]'
 													>
 														Only works with FIM models.*
 													</span>
@@ -1648,7 +1681,7 @@ export const Settings = () => {
 															value={settingsState.globalSettings.includeToolLintErrors}
 															onChange={(newVal) => voidSettingsService.setGlobalSetting('includeToolLintErrors', newVal)}
 														/>
-														<span className='text-void-fg-3 text-xs pointer-events-none'>{settingsState.globalSettings.includeToolLintErrors ? 'Fix lint errors' : `Fix lint errors`}</span>
+														<span className='text-void-fg-3 text-xs pointer-events-none'>Fix lint errors</span>
 													</div>
 												</ErrorBoundary>
 
@@ -1680,7 +1713,7 @@ export const Settings = () => {
 															value={settingsState.globalSettings.showInlineSuggestions}
 															onChange={(newVal) => voidSettingsService.setGlobalSetting('showInlineSuggestions', newVal)}
 														/>
-														<span className='text-void-fg-3 text-xs pointer-events-none'>{settingsState.globalSettings.showInlineSuggestions ? 'Show suggestions on select' : 'Show suggestions on select'}</span>
+														<span className='text-void-fg-3 text-xs pointer-events-none'>Show suggestions on select</span>
 													</div>
 												</ErrorBoundary>
 											</div>

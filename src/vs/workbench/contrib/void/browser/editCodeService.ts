@@ -229,6 +229,7 @@ class EditCodeService extends Disposable implements IEditCodeService {
 		// initialize all existing models + initialize when a new model mounts
 		for (let model of this._modelService.getModels()) { initializeModel(model) }
 		this._register(this._modelService.onModelAdded(model => { initializeModel(model) }));
+		this._register(this._modelService.onModelRemoved(model => { registeredModelURIs.delete(model.uri.fsPath) }));
 
 
 		// this function adds listeners to refresh styles when editor changes tab
@@ -652,8 +653,11 @@ class EditCodeService extends Disposable implements IEditCodeService {
 		}
 
 		this.weAreWriting = true
-		model.applyEdits([{ range, text }])
-		this.weAreWriting = false
+		try {
+			model.applyEdits([{ range, text }])
+		} finally {
+			this.weAreWriting = false
+		}
 
 		this._refreshStylesAndDiffsInURI(uri)
 	}
@@ -691,6 +695,7 @@ class EditCodeService extends Disposable implements IEditCodeService {
 		// for each diffarea in this uri, stop streaming if currently streaming
 		for (const diffareaid in this.diffAreaOfId) {
 			const diffArea = this.diffAreaOfId[diffareaid]
+			if (diffArea._URI.fsPath !== uri.fsPath) continue
 			if (diffArea.type === 'DiffZone')
 				this._stopIfStreaming(diffArea)
 		}
@@ -1465,14 +1470,6 @@ class EditCodeService extends Disposable implements IEditCodeService {
 			}
 		}
 
-		// throws
-		const onError = (e: { message: string; fullError: Error | null; }) => {
-			// this._notifyError(e)
-			onDone()
-			this._undoHistory(uri)
-			throw e.fullError || new Error(e.message)
-		}
-
 		const extractText = (fullText: string, recentlyAddedTextLen: number) => {
 			if (from === 'QuickEdit') {
 				return extractCodeFromFIM({ text: fullText, recentlyAddedTextLen, midTag: quickEditFIMTags.midTag })
@@ -1495,7 +1492,8 @@ class EditCodeService extends Disposable implements IEditCodeService {
 				shouldSendAnotherMessage = false
 
 				let resMessageDonePromise: () => void = () => { }
-				const messageDonePromise = new Promise<void>((res_) => { resMessageDonePromise = res_ })
+				let rejMessageDonePromise: (err: unknown) => void = () => { }
+				const messageDonePromise = new Promise<void>((res_, rej_) => { resMessageDonePromise = res_; rejMessageDonePromise = rej_ })
 
 				// state used in onText:
 				let fullTextSoFar = '' // so far (INCLUDING ignored suffix)
@@ -1542,7 +1540,9 @@ class EditCodeService extends Disposable implements IEditCodeService {
 						resMessageDonePromise()
 					},
 					onError: (e) => {
-						onError(e)
+						onDone()
+						this._undoHistory(uri)
+						rejMessageDonePromise(e.fullError || new Error(e.message))
 					},
 					onAbort: () => {
 						if (weAreAborting) return
@@ -1794,7 +1794,8 @@ class EditCodeService extends Disposable implements IEditCodeService {
 				}
 
 				let resMessageDonePromise: () => void = () => { }
-				const messageDonePromise = new Promise<void>((res, rej) => { resMessageDonePromise = res })
+				let rejMessageDonePromise: (err: unknown) => void = () => { }
+				const messageDonePromise = new Promise<void>((res, rej) => { resMessageDonePromise = res; rejMessageDonePromise = rej })
 
 
 				const onText = (params: { fullText: string; fullReasoning: string }) => {
@@ -1840,10 +1841,11 @@ class EditCodeService extends Disposable implements IEditCodeService {
 
 							const originalBounds = findTextInCode(block.orig, originalFileCode, true, { returnType: 'lines' })
 							// if error
-							// Check for overlap with existing modified ranges
-							const hasOverlap = addedTrackingZoneOfBlockNum.some(trackingZone => {
+							// Check for overlap with existing modified ranges (in original coordinates)
+							const hasOverlap = typeof originalBounds !== 'string' && addedTrackingZoneOfBlockNum.some(trackingZone => {
 								const [existingStart, existingEnd] = trackingZone.metadata.originalBounds;
-								const hasNoOverlap = endLine < existingStart || startLine > existingEnd
+								const [origStart, origEnd] = originalBounds;
+								const hasNoOverlap = origEnd < existingStart || origStart > existingEnd
 								return !hasNoOverlap
 							});
 
@@ -1979,11 +1981,15 @@ class EditCodeService extends Disposable implements IEditCodeService {
 							resMessageDonePromise()
 						}
 						catch (e) {
-							onError(e)
+							onDone()
+							this._undoHistory(uri)
+							rejMessageDonePromise(e instanceof Error ? e : new Error(String(e)))
 						}
 					},
 					onError: (e) => {
-						onError(e)
+						onDone()
+						this._undoHistory(uri)
+						rejMessageDonePromise(e.fullError || new Error(e.message))
 					},
 					onAbort: () => {
 						if (weAreAborting) return
@@ -2213,8 +2219,9 @@ class EditCodeService extends Disposable implements IEditCodeService {
 		if (diff.type === 'deletion') {
 			// if startLine is out of bounds (deleted lines past the diffarea), applyEdit will do a weird rounding thing, to account for that we apply the edit the line before
 			if (diff.startLine - 1 === diffArea.endLine) {
+				const targetLine = Math.max(1, diff.startLine - 1)
 				writeText = '\n' + diff.originalCode
-				toRange = { startLineNumber: diff.startLine - 1, startColumn: Number.MAX_SAFE_INTEGER, endLineNumber: diff.startLine - 1, endColumn: Number.MAX_SAFE_INTEGER }
+				toRange = { startLineNumber: targetLine, startColumn: Number.MAX_SAFE_INTEGER, endLineNumber: targetLine, endColumn: Number.MAX_SAFE_INTEGER }
 			}
 			else {
 				writeText = diff.originalCode + '\n'
@@ -2232,7 +2239,11 @@ class EditCodeService extends Disposable implements IEditCodeService {
 			if (diff.endLine === diffArea.endLine) {
 				// delete the line before instead of after
 				writeText = ''
-				toRange = { startLineNumber: diff.startLine - 1, startColumn: Number.MAX_SAFE_INTEGER, endLineNumber: diff.endLine, endColumn: 1 } // 1-indexed
+				if (diff.startLine > 1) {
+					toRange = { startLineNumber: diff.startLine - 1, startColumn: Number.MAX_SAFE_INTEGER, endLineNumber: diff.endLine, endColumn: 1 } // 1-indexed
+				} else {
+					toRange = { startLineNumber: 1, startColumn: 1, endLineNumber: Math.max(1, diff.endLine), endColumn: Number.MAX_SAFE_INTEGER } // 1-indexed
+				}
 			}
 			else {
 				writeText = ''
