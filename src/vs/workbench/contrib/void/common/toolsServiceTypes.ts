@@ -59,7 +59,7 @@ export type BuiltinToolCallParams = {
 	'delete_file_or_folder': { uri: URI, isRecursive: boolean, isFolder: boolean },
 	'write_to_file': { uri: URI, content: string }, // Create file + write content in one operation
 	// ---
-	'run_command': { command: string; cwd: string | null, terminalId: string },
+	'run_command': { command: string; cwd: string | null, terminalId: string, timeoutMs?: number | null },
 	'open_persistent_terminal': { cwd: string | null },
 	'run_persistent_command': { command: string; persistentTerminalId: string },
 	'kill_persistent_terminal': { persistentTerminalId: string },

@@ -23,8 +23,32 @@ import { generateUuid } from '../../../../base/common/uuid.js'
 import { ISkillService } from './skillService.js'
 import { ISystemDocsService } from './systemDocsService.js'
 import { IChatThreadService } from './chatThreadService.js'
+import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js'
 import { PolicyEngine, isPathInWorkspace, Policy } from '../common/agent/policyEngine.js';
 import { classifyCommand, isSafeReadOnlyCommand } from '../common/securityUtils.js';
+
+const decodeHtmlEntities = (str: string): string => {
+	return str
+		.replace(/&amp;/g, '&')
+		.replace(/&lt;/g, '<')
+		.replace(/&gt;/g, '>')
+		.replace(/&quot;/g, '"')
+		.replace(/&#39;/g, "'")
+		.replace(/&#x27;/g, "'")
+		.replace(/&nbsp;/g, ' ');
+}
+
+const extractCleanTextFromHtml = (html: string): string => {
+	return decodeHtmlEntities(
+		html
+			.replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
+			.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
+			.replace(/<noscript[^>]*>[\s\S]*?<\/noscript>/gi, '')
+			.replace(/<[^>]+>/g, ' ')
+			.replace(/\s+/g, ' ')
+			.trim()
+	).substring(0, 20_000);
+}
 
 const isPrivateOrLocalHostname = (hostname: string): boolean => {
 	const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
@@ -175,6 +199,7 @@ export class ToolsService implements IToolsService {
 		@IVoidSettingsService private readonly voidSettingsService: IVoidSettingsService,
 		@ISkillService private readonly skillService: ISkillService,
 		@ISystemDocsService private readonly systemDocsService: ISystemDocsService,
+		@IMainProcessService private readonly mainProcessService: IMainProcessService,
 	) {
 		const queryBuilder = instantiationService.createInstance(QueryBuilder);
 
@@ -296,11 +321,13 @@ export class ToolsService implements IToolsService {
 			// ---
 
 			run_command: (params: RawToolParamsObj) => {
-				const { command: commandUnknown, cwd: cwdUnknown } = params
+				const { command: commandUnknown, cwd: cwdUnknown, timeout_ms: timeoutMsUnknown } = params
 				const command = validateStr('command', commandUnknown)
 				const cwd = validateOptionalStr('cwd', cwdUnknown)
+				const parsedTimeout = validateNumber(timeoutMsUnknown, { default: null })
+				const timeoutMs = parsedTimeout !== null ? Math.min(120_000, Math.max(1_000, parsedTimeout)) : null
 				const terminalId = generateUuid()
-				return { command, cwd, terminalId }
+				return { command, cwd, terminalId, timeoutMs }
 			},
 			run_persistent_command: (params: RawToolParamsObj) => {
 				const { command: commandUnknown, persistent_terminal_id: persistentTerminalIdUnknown } = params;
@@ -536,8 +563,8 @@ export class ToolsService implements IToolsService {
 				return { result: lintErrorsPromise }
 			},
 			// ---
-			run_command: async ({ command, cwd, terminalId }) => {
-				const { resPromise, interrupt } = await this.terminalToolService.runCommand(command, { type: 'temporary', cwd, terminalId })
+			run_command: async ({ command, cwd, terminalId, timeoutMs }) => {
+				const { resPromise, interrupt } = await this.terminalToolService.runCommand(command, { type: 'temporary', cwd, terminalId, timeoutMs })
 				return { result: resPromise, interruptTool: interrupt }
 			},
 			run_persistent_command: async ({ command, persistentTerminalId }) => {
@@ -591,6 +618,34 @@ export class ToolsService implements IToolsService {
 							if (topic.Text) results.push(`- ${topic.Text}`)
 						}
 					}
+
+					// Fallback to DuckDuckGo HTML search for real web links/snippets when Instant Answer API returns nothing
+					if (results.length === 0) {
+						const htmlResp = await fetch(`https://html.duckduckgo.com/html/?q=${encoded}`, {
+							headers: {
+								'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+								'Accept-Language': 'en-US,en;q=0.9',
+							},
+							signal: AbortSignal.timeout(15_000),
+						})
+						if (htmlResp.ok) {
+							const html = await htmlResp.text()
+							const linkMatches = [...html.matchAll(/<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi)]
+							const snippetMatches = [...html.matchAll(/<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>|<div[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/div>/gi)]
+							for (let i = 0; i < Math.min(8, linkMatches.length); i++) {
+								let href = decodeHtmlEntities(linkMatches[i][1])
+								const uddgMatch = href.match(/[?&]uddg=([^&]+)/)
+								if (uddgMatch) {
+									try { href = decodeURIComponent(uddgMatch[1]) } catch { }
+								}
+								const title = decodeHtmlEntities(linkMatches[i][2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim())
+								const rawSnippet = snippetMatches[i] ? (snippetMatches[i][1] || snippetMatches[i][2] || '') : ''
+								const snippet = decodeHtmlEntities(rawSnippet.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim())
+								results.push(`${i + 1}. ${title}\n   URL: ${href}${snippet ? `\n   ${snippet}` : ''}`)
+							}
+						}
+					}
+
 					return { result: { results: results.length > 0 ? results.join('\n') : `No results found for "${query}". Try rephrasing.` } }
 				} catch (e) {
 					return { result: { results: `Search failed: ${e}` } }
@@ -610,20 +665,41 @@ export class ToolsService implements IToolsService {
 					throw new Error(`[Codeen Security] SSRF blocked: access to private/local address "${parsedUrl.hostname}" is not allowed.`)
 				}
 				try {
-					const resp = await fetch(url, {
+					const resp = await fetch(parsedUrl.href, {
 						headers: { 'User-Agent': 'VoidIDE/1.0' },
 						signal: AbortSignal.timeout(15_000),
 					})
 					if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${resp.statusText}`)
 					const html = await resp.text()
-					// Simple HTML to text extraction
-					const text = html
-						.replace(/<script[^>]*>[\s\S]*?<\/script>/gi, '')
-						.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
-						.replace(/<[^>]+>/g, ' ')
-						.replace(/\s+/g, ' ')
-						.trim()
-						.substring(0, 20_000) // limit to ~5K tokens to control context costs
+					let text = extractCleanTextFromHtml(html)
+
+					// JS/SPA fallback via headless Chrome/Edge when static HTML yields very little visible text
+					const looksLikeSpa = (text.length < 250 && html.length > 1500) ||
+						/enable javascript|id=["']root["']|id=["']__next["']/i.test(html)
+					if (looksLikeSpa && text.length < 500) {
+						try {
+							const safeUrl = parsedUrl.href.replace(/'/g, '%27')
+							const isWin = typeof navigator !== 'undefined' ? /Win/i.test(navigator.userAgent) : true
+							const cmd = isWin
+								? `$b = @("$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe","$env:ProgramFiles(x86)\\Google\\Chrome\\Application\\chrome.exe","$env:ProgramFiles(x86)\\Microsoft\\Edge\\Application\\msedge.exe","$env:ProgramFiles\\Microsoft\\Edge\\Application\\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1; if ($b) { & $b --headless --dump-dom --disable-gpu --no-sandbox '${safeUrl}' 2>$null }`
+								: `for b in google-chrome chromium chromium-browser microsoft-edge "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"; do if command -v "$b" >/dev/null 2>&1 || [ -x "$b" ]; then "$b" --headless --dump-dom --disable-gpu --no-sandbox '${safeUrl}' 2>/dev/null; break; fi; done`
+							const cmdChannel = this.mainProcessService.getChannel('void-channel-cmd')
+							const domRes = await cmdChannel.call<{ output: string; exitCode: number | null; timedOut: boolean; interrupted: boolean }>('run', {
+								runId: `url-spa-${generateUuid()}`,
+								command: cmd,
+								timeoutMs: 15_000,
+							})
+							if (domRes?.output && domRes.output.length > 100) {
+								const renderedText = extractCleanTextFromHtml(domRes.output)
+								if (renderedText.length > text.length) {
+									text = renderedText
+								}
+							}
+						} catch {
+							// Keep static fetch text if headless browser fallback is unavailable
+						}
+					}
+
 					return { result: { content: text } }
 				} catch (e) {
 					return { result: { content: `Failed to read URL: ${e}` } }

@@ -7,7 +7,7 @@ import { IWorkspaceContextService } from '../../../../platform/workspace/common/
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { ChatMessage, ChatImageAttachment } from '../common/chatThreadServiceTypes.js';
 import { getIsReasoningEnabledState, getReservedOutputTokenSpace, getModelCapabilities } from '../common/modelCapabilities.js';
-import { reParsedToolXMLString, chat_systemMessage } from '../common/prompt/prompts.js';
+import { reParsedToolXMLString, chat_systemMessage, chat_dynamicContextBlock } from '../common/prompt/prompts.js';
 import { AnthropicLLMChatMessage, AnthropicReasoning, GeminiLLMChatMessage, LLMChatMessage, LLMFIMMessage, OpenAILLMChatMessage, RawToolParamsObj } from '../common/sendLLMMessageTypes.js';
 import { IVoidSettingsService } from '../common/voidSettingsService.js';
 import { ChatMode, FeatureName, ModelSelection, ProviderName } from '../common/voidSettingsTypes.js';
@@ -666,8 +666,8 @@ class ConvertToLLMMessageService extends Disposable implements IConvertToLLMMess
 	}
 
 
-	// system message
-	private _generateChatMessagesSystemMessage = async (chatMode: ChatMode, specialToolFormat: 'openai-style' | 'anthropic-style' | 'gemini-style' | undefined) => {
+	// system message (static across turns for KV prefix caching) + dynamic workspace context (injected at tail)
+	private _generateChatMessagesSystemAndDynamicContext = async (chatMode: ChatMode, specialToolFormat: 'openai-style' | 'anthropic-style' | 'gemini-style' | undefined) => {
 		const workspaceFolders = this.workspaceContextService.getWorkspace().folders.map(f => f.uri.fsPath)
 
 		const openedURIs = this.modelService.getModels().filter(m => m.isAttachedToEditor()).map(m => m.uri.fsPath) || [];
@@ -685,8 +685,9 @@ class ConvertToLLMMessageService extends Disposable implements IConvertToLLMMess
 
 		const persistentTerminalIDs = this.terminalToolService.listPersistentTerminalIds()
 		const memoryContext = this.memoryService.getMemoryContext()
-		const systemMessage = chat_systemMessage({ workspaceFolders, openedURIs, directoryStr, activeURI, persistentTerminalIDs, chatMode, mcpTools, includeXMLToolDefinitions, memoryContext })
-		return systemMessage
+		const systemMessage = chat_systemMessage({ workspaceFolders, directoryStr, chatMode, mcpTools, includeXMLToolDefinitions, memoryContext })
+		const dynamicContext = chat_dynamicContextBlock({ directoryStr, openedURIs, activeURI, persistentTerminalIDs, chatMode })
+		return { systemMessage, dynamicContext }
 	}
 
 
@@ -774,7 +775,7 @@ class ConvertToLLMMessageService extends Disposable implements IConvertToLLMMess
 		} = getModelCapabilities(providerName, modelName, overridesOfModel)
 
 		const { disableSystemMessage } = this.voidSettingsService.state.globalSettings;
-		const fullSystemMessage = await this._generateChatMessagesSystemMessage(chatMode, specialToolFormat)
+		const { systemMessage: fullSystemMessage, dynamicContext } = await this._generateChatMessagesSystemAndDynamicContext(chatMode, specialToolFormat)
 		const systemMessage = disableSystemMessage ? '' : fullSystemMessage;
 
 		const modelSelectionOptions = this.voidSettingsService.state.optionsOfModelSelection['Chat'][modelSelection.providerName]?.[modelSelection.modelName]
@@ -785,9 +786,15 @@ class ConvertToLLMMessageService extends Disposable implements IConvertToLLMMess
 		const reservedOutputTokenSpace = getReservedOutputTokenSpace(providerName, modelName, { isReasoningEnabled, overridesOfModel })
 		let llmMessages = this._chatMessagesToSimpleMessages(chatMessages)
 
-		// Smart context compression for long sessions (>10 messages)
-		if (llmMessages.length > 10) {
-			const historyBudgetTokens = Math.floor(contextWindow * 0.5) // 50% for history
+		// Tiered compaction: only compress history when estimated input exceeds 70% of available context window
+		// (avoids destroying KV prefix cache on large-context models like 131k/1M)
+		const effectiveReservedOutput = Math.max(contextWindow * 1 / 4, reservedOutputTokenSpace ?? 4_096)
+		const compactionThresholdChars = Math.floor((contextWindow - effectiveReservedOutput) * CHARS_PER_TOKEN * 0.70)
+		const estimatedInputChars = systemMessage.length + aiInstructions.length + dynamicContext.length +
+			llmMessages.reduce((acc, m) => acc + m.content.length, 0)
+
+		if (llmMessages.length > 10 && estimatedInputChars > compactionThresholdChars) {
+			const historyBudgetTokens = Math.floor((contextWindow - effectiveReservedOutput) * 0.5)
 			const { recentMessages, summary } = this.smartContextService.compressHistory(
 				llmMessages.map(m => ({ role: m.role, content: m.content })),
 				historyBudgetTokens
@@ -801,6 +808,24 @@ class ConvertToLLMMessageService extends Disposable implements IConvertToLLMMess
 					recentLlmMessages = recentLlmMessages.slice(1)
 				}
 				llmMessages = [summaryMsg, ...recentLlmMessages]
+			}
+		}
+
+		// Inject dynamic workspace context at the END of the conversation (never in messages[0])
+		// so messages[0] and all prior turns remain byte-for-byte identical for KV prefix caching
+		if (!disableSystemMessage && dynamicContext && llmMessages.length > 0) {
+			const lastIdx = llmMessages.length - 1
+			const lastMsg = llmMessages[lastIdx]
+			if (lastMsg.role === 'user') {
+				llmMessages = [
+					...llmMessages.slice(0, lastIdx),
+					{ ...lastMsg, content: `${lastMsg.content}\n\n${dynamicContext}` },
+				]
+			} else {
+				llmMessages = [
+					...llmMessages,
+					{ role: 'user', content: dynamicContext },
+				]
 			}
 		}
 

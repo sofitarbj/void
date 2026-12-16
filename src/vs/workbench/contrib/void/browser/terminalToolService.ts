@@ -26,7 +26,7 @@ export interface ITerminalToolService {
 	listPersistentTerminalIds(): string[];
 	runCommand(command: string, opts:
 		| { type: 'persistent', persistentTerminalId: string }
-		| { type: 'temporary', cwd: string | null, terminalId: string }
+		| { type: 'temporary', cwd: string | null, terminalId: string, timeoutMs?: number | null }
 		// | { type: 'apply', terminalId: string }
 	): Promise<{ interrupt: () => void; resPromise: Promise<{ result: string, resolveReason: TerminalResolveReason }> }>;
 
@@ -292,7 +292,7 @@ export class TerminalToolService extends Disposable implements ITerminalToolServ
 					runId: params.terminalId,
 					command,
 					cwd: resolvedCwd,
-					timeoutMs: 30_000,
+					timeoutMs: params.timeoutMs ?? 30_000,
 				})
 
 				const resolveReason: TerminalResolveReason = res.timedOut

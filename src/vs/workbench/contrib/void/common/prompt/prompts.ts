@@ -315,10 +315,11 @@ export const builtinTools: {
 	},
 	run_command: {
 		name: 'run_command',
-		description: `Runs a terminal command headlessly and waits for the result (30s timeout, full untruncated output width). On Windows, commands already run directly inside PowerShell (-NoProfile -NonInteractive), so do NOT wrap commands in \`powershell "..."\`. ${terminalDescHelper}`,
+		description: `Runs a terminal command headlessly and waits for the result (default 30s timeout, full untruncated output width). On Windows, commands already run directly inside PowerShell (-NoProfile -NonInteractive), so do NOT wrap commands in \`powershell "..."\`. ${terminalDescHelper}`,
 		params: {
 			command: { description: 'The terminal command to run.' },
 			cwd: { description: cwdHelper },
+			timeout_ms: { description: 'Optional. Timeout in ms (default 30000, max 120000, e.g. for builds or disk scans).' },
 		},
 	},
 
@@ -493,7 +494,34 @@ const systemToolsXMLPrompt = (chatMode: ChatMode, mcpTools: InternalToolInfo[] |
 // ======================================================== chat (normal, gather, agent) ========================================================
 
 
-export const chat_systemMessage = ({ workspaceFolders, openedURIs, activeURI, persistentTerminalIDs, directoryStr, chatMode: mode, mcpTools, includeXMLToolDefinitions, memoryContext }: { workspaceFolders: string[], directoryStr: string, openedURIs: string[], activeURI: string | undefined, persistentTerminalIDs: string[], chatMode: ChatMode, mcpTools: InternalToolInfo[] | undefined, includeXMLToolDefinitions: boolean, memoryContext?: VoidMemoryContext }) => {
+export const chat_dynamicContextBlock = ({
+	directoryStr,
+	openedURIs,
+	activeURI,
+	persistentTerminalIDs,
+	chatMode: mode,
+}: {
+	directoryStr: string;
+	openedURIs: string[];
+	activeURI: string | undefined;
+	persistentTerminalIDs: string[];
+	chatMode: ChatMode;
+}): string => {
+	const parts: string[] = [];
+	parts.push(`<workspace_state>`);
+	parts.push(`- Active file: ${activeURI || 'NONE'}`);
+	parts.push(`- Open files:\n${openedURIs.join('\n') || 'NO OPENED FILES'}`);
+	if (mode === 'agent' && persistentTerminalIDs.length !== 0) {
+		parts.push(`- Persistent terminal IDs available: ${persistentTerminalIDs.join(', ')}`);
+	}
+	parts.push(`</workspace_state>`);
+	if (directoryStr) {
+		parts.push(`<files_overview>\n${directoryStr}\n</files_overview>`);
+	}
+	return parts.join('\n\n').trim().replaceAll('\t', '  ');
+}
+
+export const chat_systemMessage = ({ workspaceFolders, directoryStr = '', chatMode: mode, mcpTools, includeXMLToolDefinitions, memoryContext }: { workspaceFolders: string[], directoryStr?: string, openedURIs?: string[], activeURI?: string | undefined, persistentTerminalIDs?: string[], chatMode: ChatMode, mcpTools: InternalToolInfo[] | undefined, includeXMLToolDefinitions: boolean, memoryContext?: VoidMemoryContext }) => {
 
 	// Detect project type from directory structure for contextual guidelines
 	const isWebProject = /package\.json|index\.html|vite\.config|next\.config|webpack\.config/i.test(directoryStr)
@@ -508,29 +536,15 @@ ${mode === 'agent' ? `to help the user develop, run, and make changes to their c
 You will be given instructions to follow from the user, and you may also be given a list of files that the user has specifically selected for context, \`SELECTIONS\`.
 Please assist the user with their query.`)
 
-
-
+	// Static system info only (dynamic activeURI / openedURIs / directoryStr / persistentTerminalIDs
+	// are injected via chat_dynamicContextBlock at the end of the conversation to preserve KV prefix cache)
 	const sysInfo = (`Here is the user's system information:
 <system_info>
 - ${os}
 
 - The user's workspace contains these folders:
 ${workspaceFolders.join('\n') || 'NO FOLDERS OPEN'}
-
-- Active file:
-${activeURI}
-
-- Open files:
-${openedURIs.join('\n') || 'NO OPENED FILES'}${''/* separator */}${mode === 'agent' && persistentTerminalIDs.length !== 0 ? `
-
-- Persistent terminal IDs available for you to run commands in: ${persistentTerminalIDs.join(', ')}` : ''}
 </system_info>`)
-
-
-	const fsInfo = (`Here is an overview of the user's file system:
-<files_overview>
-${directoryStr}
-</files_overview>`)
 
 
 	const toolDefinitions = includeXMLToolDefinitions ? systemToolsXMLPrompt(mode, mcpTools) : null
@@ -624,10 +638,9 @@ Stack: ${isNextJs ? 'Next.js (App Router)' : isVite ? 'Vite + React' : 'existing
 	ansStrs.push(importantDetails)                              // L0: stable per session
 	if (webGuidelinesBlock) ansStrs.push(webGuidelinesBlock)    // L0: stable per session
 	// --- cache boundary (elements above are cachable) ---
-	// Variable blocks (change between turns):
-	ansStrs.push(sysInfo)                                       // L1: changes rarely
-	if (persistentContextBlock) ansStrs.push(persistentContextBlock) // L4: changes rarely
-	ansStrs.push(fsInfo)                                        // L3: can change
+	// Static-only blocks for 100% KV prefix caching across turns
+	ansStrs.push(sysInfo)
+	if (persistentContextBlock) ansStrs.push(persistentContextBlock)
 
 	const fullSystemMsgStr = ansStrs
 		.join('\n\n\n')

@@ -9,6 +9,7 @@ import React, { ButtonHTMLAttributes, FormEvent, FormHTMLAttributes, Fragment, K
 import { useAccessor, useChatThreadsState, useChatThreadsStreamState, useSettingsState, useActiveURI, useCommandBarState, useFullChatThreadsStreamState } from '../util/services.js';
 import { useLocalVoiceModel, useLocalVoiceRecorder } from '../util/localVoiceModel.js';
 import { localVoiceModelService } from '../../../localVoiceModelService.js';
+import { ImageUploadButton, ImagePreviewStrip, useImageAttachments, MAX_TEXT_FILE_SIZE } from './ImageUpload.js';
 import { ScrollType } from '../../../../../../../editor/common/editorCommon.js';
 
 import { ChatMarkdownRender, ChatMessageLocation, getApplyBoxId } from '../markdown/ChatMarkdownRender.js';
@@ -423,11 +424,10 @@ const ExecutionModeToggle = () => {
 					? 'Mode Libre : exécution autonome des éditions et commandes (cliquer pour passer en Restreint)'
 					: 'Mode Restreint : demande votre approbation avant les éditions et commandes (cliquer pour passer en Libre)'
 			}
-			className={`text-xs rounded-sm py-0.5 px-2 transition-colors flex items-center gap-1 border ${
-				isFree
+			className={`text-xs rounded-sm py-0.5 px-2 transition-colors flex items-center gap-1 border ${isFree
 					? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/25'
 					: 'bg-surface-elevated text-text-secondary border-transparent hover:bg-surface-hover'
-			}`}
+				}`}
 		>
 			<span className={`w-1.5 h-1.5 rounded-full ${isFree ? 'bg-emerald-400' : 'bg-amber-400'}`} />
 			<span>{isFree ? 'Libre' : 'Restreint'}</span>
@@ -510,6 +510,8 @@ interface VoidChatAreaProps {
 
 	// Form controls
 	micButton?: React.ReactNode;
+	mediaUploadButton?: React.ReactNode;
+	imagePreviewStrip?: React.ReactNode;
 	onSubmit: () => void;
 	onAbort: () => void;
 	isStreaming: boolean;
@@ -540,6 +542,8 @@ interface VoidChatAreaProps {
 export const VoidChatArea: React.FC<VoidChatAreaProps> = ({
 	children,
 	micButton,
+	mediaUploadButton,
+	imagePreviewStrip,
 	onSubmit,
 	onAbort,
 	onClose,
@@ -611,6 +615,7 @@ export const VoidChatArea: React.FC<VoidChatAreaProps> = ({
 						/>
 						{featureName === 'Chat' && <ExecutionModeToggle />}
 						{featureName === 'Chat' && <AttachFileButton className='text-text-muted hover:text-text-primary p-0.5' />}
+						{featureName === 'Chat' && mediaUploadButton}
 						{featureName === 'Chat' && <ReviewChangesButton />}
 					</div>
 				)}
@@ -626,6 +631,7 @@ export const VoidChatArea: React.FC<VoidChatAreaProps> = ({
 					)}
 				</div>
 			</div>
+			{imagePreviewStrip}
 		</div>
 	);
 };
@@ -1025,8 +1031,8 @@ const ToolHeaderWrapper = ({
 	// Left border accent color based on state (Obsidian Precision)
 	const borderAccent = isError ? 'border-l-red-500'
 		: isRejected ? 'border-l-border-subtle'
-		: isRunning ? 'border-l-primary animate-pulse'
-		: 'border-l-agent-cyan'
+			: isRunning ? 'border-l-primary animate-pulse'
+				: 'border-l-agent-cyan'
 
 	const desc1HTML = <span
 		className={`text-text-secondary text-xs truncate ml-2 font-mono
@@ -1156,8 +1162,8 @@ const EditTool = ({ toolMessage, threadId, messageIdx, content }: Parameters<Res
 	if (agenticFilename) {
 		const verb = toolMessage.type === 'running_now' ? 'writing'
 			: toolMessage.type === 'success' ? 'updated'
-			: toolMessage.type === 'tool_request' ? 'writing'
-			: null
+				: toolMessage.type === 'tool_request' ? 'writing'
+					: null
 		if (verb) {
 			componentParams.desc2 = <AgenticFileBadge filename={agenticFilename} verb={verb} />
 		}
@@ -2370,7 +2376,8 @@ const MCPToolWrapper = ({ toolMessage }: WrapperProps<string>) => {
 
 }
 
-type ResultWrapper<T extends ToolName> = (props: WrapperProps<T>) => React.ReactNodeconst builtinToolNameToComponent: { [T in BuiltinToolName]: { resultWrapper: ResultWrapper<T>, } } = {
+type ResultWrapper<T extends ToolName> = (props: WrapperProps<T>) => React.ReactNode
+const builtinToolNameToComponent: { [T in BuiltinToolName]: { resultWrapper: ResultWrapper<T>, } } = {
 	'read_file': {
 		resultWrapper: ({ toolMessage }) => {
 			const accessor = useAccessor()
@@ -3508,9 +3515,8 @@ const CommandBarInChat = () => {
 									setActiveFileIdx(idx)
 									voidOpenFileFn(uri, accessor)
 								}}
-								className={`flex items-center justify-between px-2 py-1 rounded-sm text-xs cursor-pointer transition-colors ${
-									isSelected ? 'bg-surface-hover text-text-primary' : 'hover:bg-surface-hover/60 text-text-secondary'
-								}`}
+								className={`flex items-center justify-between px-2 py-1 rounded-sm text-xs cursor-pointer transition-colors ${isSelected ? 'bg-surface-hover text-text-primary' : 'hover:bg-surface-hover/60 text-text-secondary'
+									}`}
 							>
 								<div className="flex items-center gap-1.5 truncate">
 									<FileCode size={12} className={isSelected ? 'text-primary' : 'text-text-muted'} />
@@ -3610,6 +3616,12 @@ export const SidebarChat = () => {
 	const commandService = accessor.get('ICommandService')
 	const chatThreadsService = accessor.get('IChatThreadService')
 	const workspaceContextService = accessor.get('IWorkspaceContextService')
+	const notificationService = accessor.get('INotificationService')
+	const skillService = accessor.get('ISkillService')
+	const mcpService = accessor.get('IMCPService')
+
+	const { images, addImage, removeImage, clearImages } = useImageAttachments()
+	const [autocompleteState, setAutocompleteState] = useState<{ mode: '/' | '@'; query: string } | null>(null)
 
 	const settingsState = useSettingsState()
 	const voiceState = useLocalVoiceModel()
@@ -3626,6 +3638,36 @@ export const SidebarChat = () => {
 		textAreaFnsRef.current?.insertTextAtCursor(text)
 	}, [])
 	const voiceRecorder = useLocalVoiceRecorder(isVoiceModelReady ? selectedVoiceModelId : null, onVoiceTranscript)
+
+	const handleAudioFileAdd = useCallback(async (file: File) => {
+		if (!selectedVoiceModelId || !isVoiceModelReady) {
+			notificationService.warn('Le modèle vocal local Whisper n\'est pas encore prêt. Installez-le dans les paramètres pour transcrire un fichier audio.')
+			return
+		}
+		try {
+			const transcript = (await localVoiceModelService.transcribeBlob(file, selectedVoiceModelId)).trim()
+			if (!transcript) {
+				notificationService.info(`Aucune parole détectée dans ${file.name}.`)
+				return
+			}
+			textAreaFnsRef.current?.insertTextAtCursor(`[Audio transcript (${file.name})]:\n${transcript}\n`)
+		} catch (err) {
+			notificationService.error(`Échec de la transcription audio (${file.name}): ${err instanceof Error ? err.message : String(err)}`)
+		}
+	}, [selectedVoiceModelId, isVoiceModelReady, notificationService])
+
+	const handleTextFileAdd = useCallback(async (file: File) => {
+		if (file.size > MAX_TEXT_FILE_SIZE) {
+			notificationService.warn(`Fichier trop volumineux (${file.name} > 200 KB).`)
+			return
+		}
+		try {
+			const content = await file.text()
+			textAreaFnsRef.current?.insertTextAtCursor(`<attached_file name="${file.name}">\n${content}\n</attached_file>\n`)
+		} catch (err) {
+			notificationService.error(`Impossible de lire ${file.name}: ${err instanceof Error ? err.message : String(err)}`)
+		}
+	}, [notificationService])
 	// ----- HIGHER STATE -----
 
 	// threads state
@@ -3839,6 +3881,15 @@ export const SidebarChat = () => {
 	const onChangeText = useCallback((newStr: string) => {
 		setInstructionsAreEmpty(!newStr)
 		setTokenEstimate(estimateTokens(newStr))
+		const slashMatch = newStr.match(/^\/([^\s]*)$/)
+		const atMatch = newStr.match(/(?:^|\s)@([^\s]*)$/)
+		if (slashMatch) {
+			setAutocompleteState({ mode: '/', query: slashMatch[1].toLowerCase() })
+		} else if (atMatch) {
+			setAutocompleteState({ mode: '@', query: atMatch[1].toLowerCase() })
+		} else {
+			setAutocompleteState(null)
+		}
 	}, [setInstructionsAreEmpty, setTokenEstimate])
 	const onKeyDown = useCallback((e: KeyboardEvent<HTMLTextAreaElement>) => {
 		if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -3867,34 +3918,96 @@ export const SidebarChat = () => {
 		<Mic size={13} strokeWidth={2} />
 	</button> : undefined
 
-	const inputChatArea = <VoidChatArea
-		featureName='Chat'
-		micButton={voiceButton}
-		onSubmit={() => onSubmit()}
-		onAbort={onAbort}
-		isStreaming={!!isRunning}
-		isDisabled={isDisabled || voiceRecorder.isRecording || voiceRecorder.isTranscribing}
-		showSelections={true}
-		selections={selections}
-		setSelections={setSelections}
-		onClickAnywhere={() => { textAreaRef.current?.focus() }}
-		tokenCount={tokenEstimate}
-		contextWindow={chatContextWindow}
-	>
-		<VoidInputBox2
-			enableAtToMention
-			transparentBg={true}
-			className={`min-h-[46px] px-0.5 py-0.5`}
-			placeholder="Ask anything, @ to mention, / for actions"
-			onChangeText={onChangeText}
-			onKeyDown={onKeyDown}
-			onFocus={() => { chatThreadsService.setCurrentlyFocusedMessageIdx(undefined) }}
-			ref={textAreaRef}
-			fnsRef={textAreaFnsRef}
-			multiline={true}
-		/>
+	const autocompleteItems = useMemo(() => {
+		if (!autocompleteState) return []
+		const skills = skillService?.getAvailableSkills?.() ?? []
+		const q = autocompleteState.query
+		if (autocompleteState.mode === '/') {
+			return skills
+				.filter(s => s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
+				.slice(0, 8)
+				.map(s => ({
+					id: `skill-slash-${s.name}`,
+					label: `/${s.name}`,
+					detail: s.description,
+					insertText: `/${s.name} `,
+				}))
+		}
+		const mcpServers = Object.entries(mcpService?.state?.mcpServerOfName ?? {})
+			.filter(([, srv]) => srv.status === 'success')
+			.map(([name]) => ({
+				id: `mcp-${name}`,
+				label: `@mcp:${name}`,
+				detail: 'Active MCP Server',
+				insertText: `@mcp:${name} `,
+			}))
+		const skillMentions = skills.map(s => ({
+			id: `skill-at-${s.name}`,
+			label: `@skill:${s.name}`,
+			detail: s.description,
+			insertText: `@skill:${s.name} `,
+		}))
+		return [...skillMentions, ...mcpServers]
+			.filter(item => item.label.toLowerCase().includes(q) || item.detail.toLowerCase().includes(q))
+			.slice(0, 8)
+	}, [autocompleteState, skillService, mcpService])
 
-	</VoidChatArea>
+	const inputChatArea = <div className='relative w-full'>
+		{autocompleteState && autocompleteItems.length > 0 && (
+			<div className='mb-1 rounded border border-void-border-2 bg-void-bg-2 shadow-lg max-h-48 overflow-y-auto z-20'>
+				{autocompleteItems.map(item => (
+					<button
+						key={item.id}
+						type='button'
+						onMouseDown={e => e.preventDefault()}
+						onClick={() => {
+							const current = textAreaRef.current?.value ?? ''
+							const replaced = autocompleteState.mode === '/'
+								? item.insertText
+								: current.replace(/(?:^|\s)@[^\s]*$/, match => match.startsWith(' ') ? ` ${item.insertText}` : item.insertText)
+							textAreaFnsRef.current?.setValue(replaced)
+							setAutocompleteState(null)
+							textAreaRef.current?.focus()
+						}}
+						className='w-full text-left px-2.5 py-1.5 hover:bg-void-bg-3 flex items-center justify-between gap-2 text-xs'
+					>
+						<span className='font-mono text-void-fg-1 shrink-0'>{item.label}</span>
+						<span className='text-void-fg-3 truncate'>{item.detail}</span>
+					</button>
+				))}
+			</div>
+		)}
+		<VoidChatArea
+			featureName='Chat'
+			micButton={voiceButton}
+			mediaUploadButton={<ImageUploadButton onImageAdd={addImage} onAudioAdd={handleAudioFileAdd} onTextFileAdd={handleTextFileAdd} />}
+			imagePreviewStrip={<ImagePreviewStrip images={images} onRemove={removeImage} />}
+			onSubmit={() => { setAutocompleteState(null); onSubmit(); clearImages(); }}
+			onAbort={onAbort}
+			isStreaming={!!isRunning}
+			isDisabled={isDisabled || voiceRecorder.isRecording || voiceRecorder.isTranscribing}
+			showSelections={true}
+			selections={selections}
+			setSelections={setSelections}
+			onClickAnywhere={() => { textAreaRef.current?.focus() }}
+			tokenCount={tokenEstimate}
+			contextWindow={chatContextWindow}
+		>
+			<VoidInputBox2
+				enableAtToMention
+				transparentBg={true}
+				className={`min-h-[46px] px-0.5 py-0.5`}
+				placeholder="Ask anything, @ to mention, / for actions"
+				onChangeText={onChangeText}
+				onKeyDown={onKeyDown}
+				onFocus={() => { chatThreadsService.setCurrentlyFocusedMessageIdx(undefined) }}
+				ref={textAreaRef}
+				fnsRef={textAreaFnsRef}
+				multiline={true}
+			/>
+
+		</VoidChatArea>
+	</div>
 
 
 	const isLandingPage = previousMessages.length === 0

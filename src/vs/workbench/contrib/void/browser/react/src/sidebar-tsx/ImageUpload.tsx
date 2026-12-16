@@ -7,7 +7,22 @@ import React, { useRef, useState, useCallback } from 'react'
 import { ChatImageAttachment } from '../../../../common/chatThreadServiceTypes.js'
 
 const MAX_IMAGE_SIZE = 1 * 1024 * 1024 // 1MB — limit to control token costs (~1600 tokens per image)
+export const MAX_TEXT_FILE_SIZE = 200 * 1024 // 200KB cap for attached text/code files
 const ALLOWED_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp']
+const AUDIO_EXTENSIONS = ['.mp3', '.wav', '.ogg', '.webm', '.m4a']
+const TEXT_CODE_EXTENSIONS = ['.txt', '.md', '.json', '.csv', '.log', '.ts', '.tsx', '.js', '.py', '.yml', '.yaml', '.xml', '.html', '.css', '.sql', '.sh', '.ps1']
+
+export const isAudioFile = (file: File): boolean => {
+	if (file.type.startsWith('audio/')) return true
+	const lower = file.name.toLowerCase()
+	return AUDIO_EXTENSIONS.some(ext => lower.endsWith(ext))
+}
+
+export const isTextCodeFile = (file: File): boolean => {
+	if (file.type.startsWith('text/')) return true
+	const lower = file.name.toLowerCase()
+	return TEXT_CODE_EXTENSIONS.some(ext => lower.endsWith(ext))
+}
 
 const fileToBase64 = (file: File): Promise<string> => {
 	return new Promise((resolve, reject) => {
@@ -49,7 +64,15 @@ export const useImageAttachments = () => {
 	return { images, addImage, removeImage, clearImages }
 }
 
-export const ImageUploadButton = ({ onImageAdd }: { onImageAdd: (file: File) => void }) => {
+export const ImageUploadButton = ({
+	onImageAdd,
+	onAudioAdd,
+	onTextFileAdd,
+}: {
+	onImageAdd: (file: File) => void
+	onAudioAdd?: (file: File) => void
+	onTextFileAdd?: (file: File) => void
+}) => {
 	const inputRef = useRef<HTMLInputElement>(null)
 
 	return (
@@ -57,22 +80,30 @@ export const ImageUploadButton = ({ onImageAdd }: { onImageAdd: (file: File) => 
 			<input
 				ref={inputRef}
 				type='file'
-				accept='image/png,image/jpeg,image/gif,image/webp'
-				title='Select image to attach'
+				accept='image/png,image/jpeg,image/gif,image/webp,audio/*,.mp3,.wav,.ogg,.webm,.m4a,.txt,.md,.json,.csv,.log,.ts,.tsx,.js,.py,.yml,.yaml,.xml,.html,.css,.sql,.sh,.ps1'
+				title='Attach image, audio, or text/code file'
 				className='hidden'
 				onChange={(e) => {
 					const file = e.target.files?.[0]
-					if (file) onImageAdd(file)
+					if (file) {
+						if (isAudioFile(file) && onAudioAdd) {
+							onAudioAdd(file)
+						} else if (isTextCodeFile(file) && onTextFileAdd) {
+							onTextFileAdd(file)
+						} else {
+							onImageAdd(file)
+						}
+					}
 					if (inputRef.current) inputRef.current.value = ''
 				}}
 			/>
 			<button
 				type='button'
-				title='Attach image'
+				title='Attach image, audio, or text/code file'
 				className='flex items-center justify-center w-6 h-6 rounded hover:bg-void-bg-2 text-void-fg-3 hover:text-void-fg-1 transition-colors'
 				onClick={() => inputRef.current?.click()}
 				data-tooltip-id='void-tooltip'
-				data-tooltip-content='Attach image'
+				data-tooltip-content='Attach image, audio, or text/code file'
 				data-tooltip-place='top'
 			>
 				<svg width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round'>
