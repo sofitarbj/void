@@ -481,6 +481,8 @@ export const isFeatureNameDisabled = (featureName: FeatureName, settingsState: V
 
 export type ChatMode = 'agent' | 'gather' | 'normal'
 
+export type ExecutionMode = 'restricted' | 'free'
+
 
 export type GlobalSettings = {
 	autoRefreshModels: boolean;
@@ -492,6 +494,7 @@ export type GlobalSettings = {
 	syncSCMToChat: boolean;
 	enableFastApply: boolean;
 	chatMode: ChatMode;
+	executionMode: ExecutionMode;
 	autoApprove: { [approvalType in ToolApprovalType]?: boolean };
 	showInlineSuggestions: boolean;
 	includeToolLintErrors: boolean;
@@ -512,6 +515,7 @@ export const defaultGlobalSettings: GlobalSettings = {
 	syncSCMToChat: true,
 	enableFastApply: true,
 	chatMode: 'agent',
+	executionMode: 'restricted',
 	autoApprove: {},
 	showInlineSuggestions: true,
 	includeToolLintErrors: true,

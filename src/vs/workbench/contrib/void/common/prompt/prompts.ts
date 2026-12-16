@@ -280,10 +280,10 @@ export const builtinTools: {
 
 	write_to_file: {
 		name: 'write_to_file',
-		description: `Create a new file AND write content to it in one operation. Use this instead of create_file_or_folder + rewrite_file when you want to create a file with initial content. The file and parent directories will be created automatically if they don't exist.`,
+		description: `Create a file (and parent dirs) and write its content in one step.`,
 		params: {
 			...uriParam('file'),
-			content: { description: 'The content to write to the file. Must be a string.' }
+			content: { description: 'File content string.' }
 		},
 	},
 
@@ -315,7 +315,7 @@ export const builtinTools: {
 	},
 	run_command: {
 		name: 'run_command',
-		description: `Runs a terminal command and waits for the result (times out after ${MAX_TERMINAL_INACTIVE_TIME}s of inactivity). ${terminalDescHelper}`,
+		description: `Runs a terminal command headlessly and waits for the result (30s timeout, full untruncated output width). On Windows, commands already run directly inside PowerShell (-NoProfile -NonInteractive), so do NOT wrap commands in \`powershell "..."\`. ${terminalDescHelper}`,
 		params: {
 			command: { description: 'The terminal command to run.' },
 			cwd: { description: cwdHelper },
@@ -324,96 +324,85 @@ export const builtinTools: {
 
 	run_persistent_command: {
 		name: 'run_persistent_command',
-		description: `Runs a terminal command in the persistent terminal that you created with open_persistent_terminal (results after ${MAX_TERMINAL_BG_COMMAND_TIME} are returned, and command continues running in background). ${terminalDescHelper}`,
+		description: `Run a command in an existing persistent terminal (returns output after ${MAX_TERMINAL_BG_COMMAND_TIME}s while running in background).`,
 		params: {
 			command: { description: 'The terminal command to run.' },
-			persistent_terminal_id: { description: 'The ID of the terminal created using open_persistent_terminal.' },
+			persistent_terminal_id: { description: 'Persistent terminal ID from open_persistent_terminal.' },
 		},
 	},
 
-
-
 	open_persistent_terminal: {
 		name: 'open_persistent_terminal',
-		description: `Use this tool when you want to run a terminal command indefinitely, like a dev server (eg \`npm run dev\`), a background listener, etc. Opens a new terminal in the user's environment which will not awaited for or killed.`,
+		description: `Open a background persistent terminal for long-running processes (e.g. dev server).`,
 		params: {
 			cwd: { description: cwdHelper },
 		}
 	},
 
-
 	kill_persistent_terminal: {
 		name: 'kill_persistent_terminal',
-		description: `Interrupts and closes a persistent terminal that you opened with open_persistent_terminal.`,
-		params: { persistent_terminal_id: { description: `The ID of the persistent terminal.` } }
+		description: `Close a persistent terminal.`,
+		params: { persistent_terminal_id: { description: `Persistent terminal ID.` } }
 	},
 
 	send_command_input: {
 		name: 'send_command_input',
-		description: `Sends text input to a persistent terminal that is waiting for user input (e.g. password prompt, confirmation). The input is written to the terminal's stdin followed by a newline.`,
+		description: `Send stdin text (+ newline) to a persistent terminal.`,
 		params: {
-			persistent_terminal_id: { description: 'The ID of the persistent terminal waiting for input.' },
-			input: { description: 'The text to send to the terminal stdin (newline is appended automatically).' },
+			persistent_terminal_id: { description: 'Persistent terminal ID.' },
+			input: { description: 'Text to send to stdin.' },
 		}
 	},
 
 	todo_list: {
 		name: 'todo_list',
-		description: `Create or update a task list to track your progress on the current work. The list is displayed to the user in real-time. Use this to organize multi-step tasks.`,
+		description: `Update the live task progress list for multi-step work.`,
 		params: {
-			todos: { description: 'A JSON array of todo items. Each item: { "id": "unique_id", "content": "task description", "status": "pending|in_progress|completed", "priority": "high|medium|low" }' },
-		}
-	},
-
-	todo_write: {
-		name: 'todo_write',
-		description: `Create and maintain a structured task list for the current session. Tracks progress and surfaces status in real-time. Passing the updated list replaces the entire previous list.`,
-		params: {
-			todos: { description: 'A JSON array of todo items: [{ "id": "unique_id", "content": "task description", "status": "pending|in_progress|completed" }]' },
+			todos: { description: 'JSON array: [{ "id", "content", "status": "pending|in_progress|completed", "priority": "high|medium|low" }]' },
 		}
 	},
 
 	ask_user_question: {
 		name: 'ask_user_question',
-		description: `Ask the user a question with predefined options. Use this when you need clarification or a decision from the user before proceeding. The execution will pause until the user responds.`,
+		description: `Ask the user a clarifying question with up to 4 options.`,
 		params: {
-			question: { description: 'The question to ask the user.' },
-			options: { description: 'A JSON array of options: [{ "label": "Short label", "description": "Longer explanation" }]. Max 4 options.' },
-			allow_free_text: { description: 'Optional. If true, the user can also type a free-text response instead of choosing an option. Default: true.' },
+			question: { description: 'Question text.' },
+			options: { description: 'JSON array: [{ "label", "description" }].' },
+			allow_free_text: { description: 'Optional. Default: true.' },
 		}
 	},
 
 	invoke_skill: {
 		name: 'invoke_skill',
-		description: `Load a specialized knowledge skill to get domain-specific instructions. Use this when working on tasks in specific domains (frontend, API, testing, security, etc.). Available skills can be listed by calling with skill_name="list".`,
+		description: `Load a domain skill by name (or "list" to see available skills).`,
 		params: {
-			skill_name: { description: 'The name of the skill to load, or "list" to see available skills.' },
+			skill_name: { description: 'Skill name or "list".' },
 		}
 	},
 
 	search_web: {
 		name: 'search_web',
-		description: `Search the web for relevant information. Use this when you need up-to-date information, documentation, or answers that may not be in the codebase. Returns a summary of search results.`,
+		description: `Search the web for up-to-date docs or answers.`,
 		params: {
-			query: { description: 'The search query string.' },
+			query: { description: 'Search query.' },
 		}
 	},
 
 	read_url_content: {
 		name: 'read_url_content',
-		description: `Read and extract the main text content from a URL. Use this to fetch documentation, blog posts, or any web page content. Returns cleaned text content (limited to ~50k chars).`,
+		description: `Fetch and extract cleaned text from an HTTP/HTTPS URL.`,
 		params: {
-			url: { description: 'The URL to read content from. Must be an HTTP or HTTPS URL.' },
+			url: { description: 'HTTP or HTTPS URL.' },
 		}
 	},
 
 	create_system_doc: {
 		name: 'create_system_doc',
-		description: `Create a system document (implementation plan, task list, walkthrough, design doc) in the .void/docs/ directory. Use this instead of write_to_file for project documentation. The document will be automatically organized and versioned.`,
+		description: `Save a project doc (implementation_plan, task_list, walkthrough, design_doc) in .void/docs/.`,
 		params: {
-			type: { description: 'Document type: "implementation_plan", "task_list", "walkthrough", "design_doc", or "architecture_notes".' },
-			title: { description: 'A descriptive title for the document.' },
-			content: { description: 'The markdown content of the document.' },
+			type: { description: 'implementation_plan | task_list | walkthrough | design_doc | architecture_notes.' },
+			title: { description: 'Document title.' },
+			content: { description: 'Markdown content.' },
 		}
 	},
 
@@ -563,18 +552,13 @@ ${directoryStr}
 
 	if (mode === 'agent') {
 		details.push('ALWAYS use tools (edit, terminal, etc) to take actions and implement changes. For example, if you would like to edit a file, you MUST use a tool.')
+		details.push('NEVER stop after merely announcing a step (e.g. "I will now check...", "Let me run...") without actually calling a tool. Whenever you intend to inspect, edit, or run something, emit the tool call in the same turn.')
+		details.push('3-FAILURE RULE: If the same command or approach fails 3 times in a row, STOP repeating it, diagnose the root cause, and switch to a different strategy.')
 		details.push('Prioritize taking as many steps as you need to complete your request over stopping early.')
 		details.push(`You will OFTEN need to gather context before making a change. Do not immediately make a change unless you have ALL relevant context.`)
 		details.push(`ALWAYS have maximal certainty in a change BEFORE you make it. If you need more information about a file, variable, function, or type, you should inspect it, search it, or take all required actions to maximize your certainty that your change is correct.`)
 		details.push(`NEVER modify a file outside the user's workspace without permission from the user.`)
-		details.push(`PLANNING — For complex multi-step tasks (architectural changes, new features spanning multiple files, refactors):
-1. STOP and use create_system_doc tool with type="implementation_plan" BEFORE making any code changes.
-2. The plan must include: Goal, Proposed Changes (file by file), and a Verification Plan.
-3. Present the plan to the user and wait for explicit approval ("yes", "proceed", "go ahead", etc.) before executing.
-4. During execution, use create_system_doc with type="task_list" to track progress with checkboxes: [ ] todo, [/] in progress, [x] done.
-5. After completion, use create_system_doc with type="walkthrough" summarizing what was done and how to verify it.
-IMPORTANT: ALWAYS use create_system_doc for implementation_plan, task_list, walkthrough, design_doc, and architecture_notes. These documents are automatically organized in .void/docs/ with versioning and metadata.
-For SIMPLE tasks (single file edits, quick fixes, answering questions), skip planning and act directly.`)
+		details.push(`WORKFLOWS: For simple tasks, act directly. For complex multi-file tasks, use \`create_system_doc\` (implementation_plan/walkthrough) and \`todo_list\` to track progress. Use \`open_persistent_terminal\` for long-running servers, \`search_web\`/\`read_url_content\` for external docs, and \`invoke_skill\` for domain skills.`)
 	}
 
 	if (mode === 'gather') {
@@ -625,31 +609,11 @@ ${details.map((d, i) => `${i + 1}. ${d}`).join('\n\n')}`)
 		? `You can retrieve information from past conversations via the following persistent context:\n<persistent_context>\n${persistentContextParts.join('\n\n')}\n</persistent_context>`
 		: null
 
-	// --- Phase 3: Web App Guidelines (conditional) ---
+	// --- Phase 3: Web App Guidelines (conditional, compact) ---
 	const webGuidelinesBlock = (mode === 'agent' && isWebProject) ? `\
-The user is working on a web project. Apply these guidelines:
-<web_application_development>
-## Technology Stack
-- Use ${isNextJs ? 'Next.js (App Router)' : isVite ? 'Vite + React' : 'the existing framework in this project'}.
-- Style with Vanilla CSS or the CSS framework already present in the project.
-- Never introduce TailwindCSS unless it already exists in the project.
-
-## Design Principles
-- Use rich, modern aesthetics: harmonious color palettes (HSL), smooth gradients, subtle micro-animations.
-- Use modern typography (Inter, Roboto, or Outfit from Google Fonts) instead of browser defaults.
-- Make every UI feel premium — avoid basic/MVP-looking designs.
-- Add hover effects and interactive micro-animations for engagement.
-
-## SEO Best Practices
-- Include descriptive <title> tags and meta descriptions on every page.
-- Use a single <h1> per page with proper heading hierarchy.
-- Use semantic HTML5 elements.
-
-## Implementation Rules
-- Check if a file exists before creating it.
-- Do NOT use placeholder images — generate or reference real assets.
-- Keep components focused and reusable.
-</web_application_development>` : null
+<web_guidelines>
+Stack: ${isNextJs ? 'Next.js (App Router)' : isVite ? 'Vite + React' : 'existing project framework'}. Keep existing CSS setup (do not add Tailwind unless already present). Use clean modern UI, semantic HTML, real assets (no placeholders), and check if files exist before creating.
+</web_guidelines>` : null
 
 	// return answer — ordered stable-first for prompt caching (Anthropic/OpenAI)
 	// Stable blocks (cachable, rarely change within a session):

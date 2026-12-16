@@ -27,6 +27,11 @@ const SAFE_COMMAND_PREFIXES = [
 	'df ', 'du ', 'free ',
 	'curl --help', 'wget --help',
 	'test ', 'true', 'false',
+	// Windows / PowerShell read-only diagnostics
+	'dir ', 'dir\t', 'dir\n', 'dir',
+	'get-volume', 'get-psdrive', 'get-ciminstance', 'get-childitem',
+	'get-content', 'get-location', 'get-process', 'get-service',
+	'get-item', 'get-itemproperty', 'get-date',
 ]
 
 // Command patterns that are always destructive/risky (blocked unconditionally)
@@ -95,10 +100,21 @@ export function classifyCommand(command: string): CommandClassification {
 }
 
 /**
+ * Returns true if a command is a safe, read-only diagnostic command
+ * (no redirections, subshell writes, or destructive patterns).
+ */
+export function isSafeReadOnlyCommand(command: string): boolean {
+	if (!command || !command.trim()) return false
+	// Reject redirections or command chaining that could hide a mutating command
+	if (/[>;`]|&&|\|\|/.test(command)) return false
+	return classifyCommand(command).level === 'safe'
+}
+
+/**
  * Returns true if a command should be auto-approved (safe, read-only)
  */
 export function isCommandSafeToAutoApprove(command: string): boolean {
-	return classifyCommand(command).level === 'safe'
+	return isSafeReadOnlyCommand(command)
 }
 
 /**

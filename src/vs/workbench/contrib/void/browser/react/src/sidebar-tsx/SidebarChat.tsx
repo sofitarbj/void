@@ -406,6 +406,35 @@ const ContextWindowIndicator = ({ featureName }: { featureName: FeatureName }) =
 }
 
 
+const ExecutionModeToggle = () => {
+	const accessor = useAccessor()
+	const voidSettingsService = accessor.get('IVoidSettingsService')
+	const settingsState = useSettingsState()
+	const isFree = settingsState.globalSettings.executionMode === 'free'
+
+	return (
+		<button
+			type='button'
+			onClick={() => voidSettingsService.setGlobalSetting('executionMode', isFree ? 'restricted' : 'free')}
+			data-tooltip-id='void-tooltip'
+			data-tooltip-place='top'
+			data-tooltip-content={
+				isFree
+					? 'Mode Libre : exécution autonome des éditions et commandes (cliquer pour passer en Restreint)'
+					: 'Mode Restreint : demande votre approbation avant les éditions et commandes (cliquer pour passer en Libre)'
+			}
+			className={`text-xs rounded-sm py-0.5 px-2 transition-colors flex items-center gap-1 border ${
+				isFree
+					? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/25'
+					: 'bg-surface-elevated text-text-secondary border-transparent hover:bg-surface-hover'
+			}`}
+		>
+			<span className={`w-1.5 h-1.5 rounded-full ${isFree ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+			<span>{isFree ? 'Libre' : 'Restreint'}</span>
+		</button>
+	)
+}
+
 const nameOfChatMode = {
 	'normal': 'Chat',
 	'gather': 'Gather',
@@ -580,6 +609,7 @@ export const VoidChatArea: React.FC<VoidChatAreaProps> = ({
 							featureName={featureName}
 							className='text-xs text-text-secondary bg-surface-elevated hover:bg-surface-hover rounded-sm py-0.5 px-2 transition-colors'
 						/>
+						{featureName === 'Chat' && <ExecutionModeToggle />}
 						{featureName === 'Chat' && <AttachFileButton className='text-text-muted hover:text-text-primary p-0.5' />}
 						{featureName === 'Chat' && <ReviewChangesButton />}
 					</div>

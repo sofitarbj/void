@@ -24,7 +24,7 @@ import { ISkillService } from './skillService.js'
 import { ISystemDocsService } from './systemDocsService.js'
 import { IChatThreadService } from './chatThreadService.js'
 import { PolicyEngine, isPathInWorkspace, Policy } from '../common/agent/policyEngine.js';
-import { classifyCommand } from '../common/securityUtils.js';
+import { classifyCommand, isSafeReadOnlyCommand } from '../common/securityUtils.js';
 
 const isPrivateOrLocalHostname = (hostname: string): boolean => {
 	const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
@@ -330,11 +330,6 @@ export class ToolsService implements IToolsService {
 				if (!todos) throw new Error('todo_list: todos parameter is required');
 				return { todos: todos };
 			},
-			todo_write: (params: RawToolParamsObj) => {
-				const { todos } = params;
-				if (!todos) throw new Error('todo_write: todos parameter is required');
-				return { todos: todos as any };
-			},
 			ask_user_question: (params: RawToolParamsObj) => {
 				const { question, options, allow_free_text } = params;
 				if (!question) throw new Error('ask_user_question: question is required');
@@ -567,9 +562,6 @@ export class ToolsService implements IToolsService {
 				// The actual storage is handled by chatThreadService via an event
 				return { result: { success: true } }
 			},
-			todo_write: async ({ todos }) => {
-				return { result: { success: true } }
-			},
 			ask_user_question: async ({ question, options, allowFreeText }) => {
 				// Return a clean result structure without invalid boolean interruptTool
 				return { result: { userResponse: 'Waiting for user response.' } }
@@ -768,9 +760,6 @@ export class ToolsService implements IToolsService {
 			todo_list: (_params, _result) => {
 				return 'Task list updated successfully.';
 			},
-			todo_write: (_params, _result) => {
-				return 'Task list updated successfully.';
-			},
 			ask_user_question: (_params, result) => {
 				return `User responded: ${result.userResponse}`;
 			},
@@ -873,7 +862,7 @@ export class ToolsService implements IToolsService {
 			{
 				name: 'block_outside_open_terminal_cwd',
 				tool: 'open_persistent_terminal',
-				decision: 'DENY',
+				decision: 'ASK_USER',
 				when: (args) => Boolean(args.cwd) && !getWorkspaces().some(ws => isPathInWorkspace(args.cwd, ws))
 			},
 
@@ -891,11 +880,20 @@ export class ToolsService implements IToolsService {
 				when: (args) => classifyCommand(args.command).level === 'destructive'
 			},
 
-			// 4. Demander confirmation utilisateur pour l'exécution de commandes non-destructives
+			// 4. Auto-approuver les commandes de diagnostic en lecture seule (Workspace-Safe)
+			{
+				name: 'approve_safe_readonly_command',
+				tool: 'run_command',
+				decision: 'APPROVE',
+				when: (args) => isSafeReadOnlyCommand(args.command) && (!args.cwd || getWorkspaces().some(ws => isPathInWorkspace(args.cwd, ws)))
+			},
+
+			// 5. Demander confirmation utilisateur pour l'exécution de commandes non-destructives
 			{
 				name: 'confirm_run_command',
 				tool: 'run_command',
-				decision: 'ASK_USER'
+				decision: 'ASK_USER',
+				when: (args) => !isSafeReadOnlyCommand(args.command)
 			},
 			{
 				name: 'confirm_run_persistent_command',

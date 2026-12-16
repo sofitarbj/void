@@ -314,6 +314,7 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 
 	private readonly _agentCores = new Map<string, CodeenAgentCore>();
 	private readonly _turnMessageCounts = new Map<string, number>();
+	private readonly _consecutiveToolFailures = new Map<string, { key: string; count: number }>();
 
 	private _getAgentCore(threadId: string): CodeenAgentCore {
 		let core = this._agentCores.get(threadId);
@@ -730,7 +731,8 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 
 			const approvalType = isBuiltInTool ? approvalTypeOfBuiltinToolName[toolName] : 'MCP tools'
 			if (approvalType) {
-				const autoApprove = this._settingsService.state.globalSettings.autoApprove[approvalType]
+				const isFreeMode = this._settingsService.state.globalSettings.executionMode === 'free'
+				const autoApprove = isFreeMode || this._settingsService.state.globalSettings.autoApprove[approvalType]
 				// add a tool_request because we use it for UI if a tool is loading (this should be improved in the future)
 				this._addMessageToThread(threadId, { role: 'tool', type: 'tool_request', content: '(Awaiting user permission...)', result: null, name: toolName, params: toolParams, id: toolId, rawParams: opts.unvalidatedToolParams, mcpServerName, thoughtSignature })
 				if (!autoApprove) {
@@ -918,6 +920,7 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 
 		if (!callThisToolFirst) {
 			this._turnMessageCounts.set(threadId, 0);
+			this._consecutiveToolFailures.delete(threadId);
 		}
 		let nMessagesSent = this._turnMessageCounts.get(threadId) ?? 0
 		let shouldSendAnotherMessage = true
@@ -1170,7 +1173,38 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 						return
 					}
 					if (awaitingUserApproval) { isRunningWhenEnd = 'awaiting_user' }
-					else { shouldSendAnotherMessage = true }
+					else {
+						shouldSendAnotherMessage = true
+						// 3-failure rule: track consecutive identical tool failures and inject a strategy-switch hint
+						const currMessages = this.state.allThreads[threadId]?.messages
+						const lastToolMsg = currMessages?.[currMessages.length - 1]
+						if (lastToolMsg && lastToolMsg.role === 'tool') {
+							const isCommandTimeoutOrFail =
+								(lastToolMsg.name === 'run_command' || lastToolMsg.name === 'run_persistent_command') &&
+								lastToolMsg.type === 'success' &&
+								((lastToolMsg.result as any)?.resolveReason?.type === 'timeout' || /exit code:\s*[1-9]|timed out|Command failed/i.test(lastToolMsg.content ?? ''))
+							const isFailure = lastToolMsg.type === 'tool_error' || lastToolMsg.type === 'invalid_params' || lastToolMsg.type === 'rejected' || isCommandTimeoutOrFail
+							if (isFailure) {
+								const errKey = `${lastToolMsg.name}:${(lastToolMsg.content ?? '').slice(0, 160).trim()}`
+								const prev = this._consecutiveToolFailures.get(threadId)
+								const nextCount = prev && prev.key === errKey ? prev.count + 1 : 1
+								if (nextCount >= 3) {
+									const hint = '\n\n[SYSTEM HINT — 3-FAILURE RULE]: This exact tool call has failed 3 times in a row. Stop repeating the same command or approach immediately. Analyze the root cause and switch to a different strategy or tool.'
+									if (!(lastToolMsg.content ?? '').includes('[SYSTEM HINT — 3-FAILURE RULE]')) {
+										this._updateLatestTool(threadId, {
+											...lastToolMsg,
+											content: (lastToolMsg.content ?? '') + hint,
+										} as ToolMessage<ToolName>)
+									}
+									this._consecutiveToolFailures.delete(threadId)
+								} else {
+									this._consecutiveToolFailures.set(threadId, { key: errKey, count: nextCount })
+								}
+							} else {
+								this._consecutiveToolFailures.delete(threadId)
+							}
+						}
+					}
 
 					this._setStreamState(threadId, { isRunning: 'idle', interrupt: 'not_needed' }) // just decorative, for clarity
 				}
@@ -1986,6 +2020,7 @@ We only need to do it for files that were edited since `from`, ie files between 
 		}
 		this._agentCores.delete(threadId)
 		this._turnMessageCounts.delete(threadId)
+		this._consecutiveToolFailures.delete(threadId)
 		delete this.streamState[threadId]
 
 		// delete the thread

@@ -13,6 +13,25 @@ import { ChatMode } from '../../common/voidSettingsTypes.js'
 
 // =============== reasoning ===============
 
+export const detectThinkLoop = (reasoning: string, maxChars = 24_000): string | null => {
+	if (!reasoning) return null
+	if (reasoning.length > maxChars) {
+		return `Reasoning exceeded ${maxChars} characters and was stopped to prevent an infinite loop.`
+	}
+	const chunks = reasoning.split(/(?:\r?\n)+|(?<=[.!?])\s+/)
+	const counts = new Map<string, number>()
+	for (const raw of chunks) {
+		const s = raw.trim()
+		if (s.length <= 80) continue
+		const next = (counts.get(s) ?? 0) + 1
+		if (next >= 4) {
+			return 'Repetitive reasoning loop detected and stopped.'
+		}
+		counts.set(s, next)
+	}
+	return null
+}
+
 // could simplify this - this assumes we can never add a tag without committing it to the user's screen, but that's not true
 export const extractReasoningWrapper = (
 	onText: OnText, onFinalMessage: OnFinalMessage, thinkTags: [string, string]

@@ -3,7 +3,7 @@
  *  Licensed under the Apache License, Version 2.0. See LICENSE.txt for more information.
  *--------------------------------------------------------------------------------------*/
 
-import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import { removeAnsiEscapeCodes } from '../../../../base/common/strings.js';
 import { ITerminalCapabilityImplMap, TerminalCapability } from '../../../../platform/terminal/common/capabilities/capabilities.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -12,9 +12,11 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
 import { TerminalLocation } from '../../../../platform/terminal/common/terminal.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ITerminalService, ITerminalInstance, ICreateTerminalOptions } from '../../../../workbench/contrib/terminal/browser/terminal.js';
-import { MAX_TERMINAL_BG_COMMAND_TIME, MAX_TERMINAL_CHARS, MAX_TERMINAL_INACTIVE_TIME } from '../common/prompt/prompts.js';
+import { MAX_TERMINAL_BG_COMMAND_TIME, MAX_TERMINAL_CHARS } from '../common/prompt/prompts.js';
 import { TerminalResolveReason } from '../common/toolsServiceTypes.js';
 import { timeout } from '../../../../base/common/async.js';
+import { IChannel } from '../../../../base/parts/ipc/common/ipc.js';
+import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
 
 
 
@@ -72,12 +74,15 @@ export class TerminalToolService extends Disposable implements ITerminalToolServ
 
 	private persistentTerminalInstanceOfId: Record<string, ITerminalInstance> = {}
 	private temporaryTerminalInstanceOfId: Record<string, ITerminalInstance> = {}
+	private readonly cmdChannel: IChannel
 
 	constructor(
 		@ITerminalService private readonly terminalService: ITerminalService,
 		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
+		@IMainProcessService mainProcessService: IMainProcessService,
 	) {
 		super();
+		this.cmdChannel = mainProcessService.getChannel('void-channel-cmd')
 
 		// runs on ALL terminals for simplicity
 		const initializeTerminal = (terminal: ITerminalInstance) => {
@@ -267,47 +272,73 @@ export class TerminalToolService extends Disposable implements ITerminalToolServ
 	}
 
 	runCommand: ITerminalToolService['runCommand'] = async (command, params) => {
-		await this.terminalService.whenConnected;
-
 		const { type } = params
 		const isPersistent = type === 'persistent'
+
+		// Fast headless execution via main-process CommandExecutorChannel for temporary commands
+		if (!isPersistent) {
+			const resolvedCwd = params.cwd ?? this.workspaceContextService.getWorkspace().folders[0]?.uri.fsPath
+			const interrupt = () => {
+				this.cmdChannel.call('abort', { runId: params.terminalId }).catch(() => { })
+			}
+
+			const resPromise = (async (): Promise<{ result: string; resolveReason: TerminalResolveReason }> => {
+				const res = await this.cmdChannel.call<{
+					output: string;
+					exitCode: number | null;
+					timedOut: boolean;
+					interrupted: boolean;
+				}>('run', {
+					runId: params.terminalId,
+					command,
+					cwd: resolvedCwd,
+					timeoutMs: 30_000,
+				})
+
+				const resolveReason: TerminalResolveReason = res.timedOut
+					? { type: 'timeout' }
+					: { type: 'done', exitCode: res.exitCode ?? (res.interrupted ? 130 : 0) }
+
+				let result = `$ ${command}\n${res.output || ''}`
+				result = removeAnsiEscapeCodes(result)
+				if (result.length > MAX_TERMINAL_CHARS) {
+					const half = MAX_TERMINAL_CHARS / 2
+					result = result.slice(0, half)
+						+ '\n...\n'
+						+ result.slice(result.length - half, Infinity)
+				}
+
+				return { result, resolveReason }
+			})()
+
+			return { interrupt, resPromise }
+		}
+
+		await this.terminalService.whenConnected;
 
 		let terminal: ITerminalInstance
 		const disposables: IDisposable[] = []
 
-		if (isPersistent) { // BG process
+		{ // BG process
 			const { persistentTerminalId } = params
 			terminal = this.persistentTerminalInstanceOfId[persistentTerminalId];
 			if (!terminal) throw new Error(`Unexpected internal error: Terminal with ID ${persistentTerminalId} did not exist.`);
 		}
-		else {
-			const { cwd } = params
-			terminal = await this._createTerminal({ cwd: cwd, config: undefined, hidden: true })
-			this.temporaryTerminalInstanceOfId[params.terminalId] = terminal
-		}
 
 		const interrupt = () => {
 			terminal.dispose()
-			if (!isPersistent)
-				delete this.temporaryTerminalInstanceOfId[params.terminalId]
-			else
-				delete this.persistentTerminalInstanceOfId[params.persistentTerminalId]
+			delete this.persistentTerminalInstanceOfId[params.persistentTerminalId]
 		}
 
 		const waitForResult = async () => {
-			if (isPersistent) {
-				// focus the terminal about to run
-				this.terminalService.setActiveInstance(terminal)
-				await this.terminalService.focusActiveInstance()
-			}
+			// focus the terminal about to run
+			this.terminalService.setActiveInstance(terminal)
+			await this.terminalService.focusActiveInstance()
+
 			let result: string = ''
 			let resolveReason: TerminalResolveReason | undefined
 
-
 			const cmdCap = await this._waitForCommandDetectionCapability(terminal)
-			// if (!cmdCap) throw new Error(`There was an error using the terminal: CommandDetection capability did not mount yet. Please try again in a few seconds or report this to the Void team.`)
-
-			// Prefer the structured command-detection capability when available
 
 			const waitUntilDone = new Promise<void>(resolve => {
 				if (!cmdCap) return
@@ -321,66 +352,35 @@ export class TerminalToolService extends Disposable implements ITerminalToolServ
 				disposables.push(l)
 			})
 
-
 			// send the command now that listeners are attached
 			await terminal.sendText(command, true)
 
-			const waitUntilInterrupt = isPersistent ?
-				// timeout after X seconds
-				new Promise<void>((res) => {
-					setTimeout(() => {
-						resolveReason = { type: 'timeout' };
-						res()
-					}, MAX_TERMINAL_BG_COMMAND_TIME * 1000)
-				})
-				// inactivity-based timeout
-				: new Promise<void>(res => {
-					let globalTimeoutId: ReturnType<typeof setTimeout>;
-					const resetTimer = () => {
-						clearTimeout(globalTimeoutId);
-						globalTimeoutId = setTimeout(() => {
-							if (resolveReason) return
-
-							resolveReason = { type: 'timeout' };
-							res();
-						}, MAX_TERMINAL_INACTIVE_TIME * 1000);
-					};
-
-					const dTimeout = terminal.onData(() => { resetTimer(); });
-					disposables.push(dTimeout, toDisposable(() => clearTimeout(globalTimeoutId)));
-					resetTimer();
-				})
+			const waitUntilInterrupt = new Promise<void>((res) => {
+				setTimeout(() => {
+					resolveReason = { type: 'timeout' };
+					res()
+				}, MAX_TERMINAL_BG_COMMAND_TIME * 1000)
+			})
 
 			// wait for result
 			await Promise.any([waitUntilDone, waitUntilInterrupt])
 				.finally(() => disposables.forEach(d => d.dispose()))
 
-
-
 			// read result if timed out, since we didn't get it
-			try {
-				if (resolveReason?.type === 'timeout') {
-					const terminalId = isPersistent ? params.persistentTerminalId : params.terminalId
-					if (terminal.xterm) {
-						try {
-							result = await this.readTerminal(terminalId)
-						} catch {
-							// Hidden or unrendered terminal may not have an xterm scrollback buffer
-							result = result || '(terminal output unavailable on timeout)'
-						}
-					} else {
+			if (resolveReason?.type === 'timeout') {
+				if (terminal.xterm) {
+					try {
+						result = await this.readTerminal(params.persistentTerminalId)
+					} catch {
 						result = result || '(terminal output unavailable on timeout)'
 					}
-				}
-			} finally {
-				if (!isPersistent) {
-					interrupt()
+				} else {
+					result = result || '(terminal output unavailable on timeout)'
 				}
 			}
 
 			if (!resolveReason) throw new Error('Unexpected internal error: Promise.any should have resolved with a reason.')
 
-			if (!isPersistent) result = `$ ${command}\n${result}`
 			result = removeAnsiEscapeCodes(result)
 			// trim
 			if (result.length > MAX_TERMINAL_CHARS) {
@@ -391,7 +391,6 @@ export class TerminalToolService extends Disposable implements ITerminalToolServ
 			}
 
 			return { result, resolveReason }
-
 		}
 		const resPromise = waitForResult()
 

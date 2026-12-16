@@ -66,7 +66,6 @@ export type BuiltinToolCallParams = {
 	// --- new tools ---
 	'send_command_input': { persistentTerminalId: string; input: string },
 	'todo_list': { todos: string }, // JSON string of TodoItem[]
-	'todo_write': { todos: import('./chatThreadServiceTypes.js').TodoItem[] | string },
 	'ask_user_question': { question: string; options: string; allowFreeText: boolean }, // options is JSON string
 	'invoke_skill': { skillName: string },
 	'search_web': { query: string },
@@ -97,7 +96,6 @@ export type BuiltinToolResultType = {
 	// --- new tools ---
 	'send_command_input': { result: string },
 	'todo_list': { success: boolean },
-	'todo_write': { success: boolean },
 	'ask_user_question': { userResponse: string },
 	'invoke_skill': { skillContent: string },
 	'search_web': { results: string },

@@ -17,7 +17,7 @@ import { GoogleAuth } from 'google-auth-library'
 import { AnthropicLLMChatMessage, GeminiLLMChatMessage, LLMChatMessage, LLMFIMMessage, ModelListParams, OllamaModelResponse, OnError, OnFinalMessage, OnText, RawToolCallObj, RawToolParamsObj } from '../../common/sendLLMMessageTypes.js';
 import { ChatMode, displayInfoOfProviderName, ModelSelectionOptions, OverridesOfModel, ProviderName, SettingsOfProvider } from '../../common/voidSettingsTypes.js';
 import { getSendableReasoningInfo, getModelCapabilities, getProviderCapabilities, defaultProviderSettings, getReservedOutputTokenSpace } from '../../common/modelCapabilities.js';
-import { extractReasoningWrapper, extractXMLToolsWrapper } from './extractGrammar.js';
+import { detectThinkLoop, extractReasoningWrapper, extractXMLToolsWrapper } from './extractGrammar.js';
 import { availableTools, InternalToolInfo } from '../../common/prompt/prompts.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 
@@ -396,6 +396,8 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 	let fullReasoningSoFar = ''
 	let fullTextSoFar = ''
 	let finishReason: string | null = null
+	let lastThinkLoopCheckLen = 0
+	let thinkLoopNotice: string | null = null
 
 	const toolCallsByIndex = new Map<number, { id: string, name: string, args: string }>()
 
@@ -460,6 +462,30 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 					toolCall: !primaryTool?.name ? undefined : { name: primaryTool.name, rawParams: {}, isDone: false, doneParams: [], id: primaryTool.id },
 				})
 
+				// anti-think-loop guard
+				const reasoningToCheck = fullReasoningSoFar || (
+					manuallyParseReasoning && openSourceThinkTags && fullTextSoFar.includes(openSourceThinkTags[0]) && !fullTextSoFar.includes(openSourceThinkTags[1])
+						? fullTextSoFar.slice(fullTextSoFar.indexOf(openSourceThinkTags[0]) + openSourceThinkTags[0].length)
+						: ''
+				)
+				if (reasoningToCheck.length - lastThinkLoopCheckLen >= 500) {
+					lastThinkLoopCheckLen = reasoningToCheck.length
+					const loopReason = detectThinkLoop(reasoningToCheck)
+					if (loopReason) {
+						thinkLoopNotice = loopReason
+						abortController.abort()
+						response.controller.abort()
+						break
+					}
+				}
+
+			}
+			if (thinkLoopNotice) {
+				const finalText = fullTextSoFar
+					? `${fullTextSoFar}\n\n[${thinkLoopNotice}]`
+					: `[${thinkLoopNotice}]`
+				onFinalMessage({ fullText: finalText, fullReasoning: fullReasoningSoFar, anthropicReasoning: null })
+				return
 			}
 			// on final
 			const primaryTool = toolCallsByIndex.get(0) ?? toolCallsByIndex.values().next().value
@@ -486,6 +512,7 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 		})
 		// when error/fail - this catches errors of both .create() and .then(for await)
 		.catch(error => {
+			if (thinkLoopNotice) return
 			onError({ message: formatOpenAIError(error, providerName), fullError: error });
 		})
 }

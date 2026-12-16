@@ -299,6 +299,7 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 				...defaults.globalSettings,
 				...(incoming.globalSettings && typeof incoming.globalSettings === 'object' ? incoming.globalSettings : {}),
 				chatMode: 'agent',
+				executionMode: incoming.globalSettings?.executionMode === 'free' ? 'free' : 'restricted',
 			},
 			mcpUserStateOfName: incoming.mcpUserStateOfName && typeof incoming.mcpUserStateOfName === 'object' ? incoming.mcpUserStateOfName : {},
 		}
@@ -338,6 +339,11 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 
 			// Enforce single automatic agent mode (normalize legacy 'normal' / 'gather' modes)
 			if (readS.globalSettings.chatMode !== 'agent') readS.globalSettings.chatMode = 'agent';
+
+			// Normalize executionMode to 'restricted' if missing or invalid
+			if (readS.globalSettings.executionMode !== 'restricted' && readS.globalSettings.executionMode !== 'free') {
+				readS.globalSettings.executionMode = 'restricted';
+			}
 		}
 		catch (e) {
 			readS = defaultState()
