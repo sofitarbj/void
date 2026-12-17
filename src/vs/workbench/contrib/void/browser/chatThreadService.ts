@@ -926,6 +926,8 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 			this._pendingToolCalls.delete(threadId);
 		}
 		let nMessagesSent = this._turnMessageCounts.get(threadId) ?? 0
+		let thinkRetryCount = 0
+		let autoContinueCount = 0
 		let shouldSendAnotherMessage = true
 		let isRunningWhenEnd: IsRunningType = undefined
 
@@ -1208,6 +1210,21 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 				}
 				// llm res error
 				else if (llmRes.type === 'llmError') {
+					const errMsg = llmRes.error?.message ?? ''
+					// Auto-retry once on [THINK_LIMIT] with a concise nudge instead of failing on the user
+					if (errMsg.includes('[THINK_LIMIT]') && thinkRetryCount < 1) {
+						thinkRetryCount += 1
+						this._addMessageToThread(threadId, {
+							role: 'user',
+							content: 'Your reasoning was cut off before calling a tool. Keep thinking under 300 words and immediately call todo_list or create the first file now.',
+							displayContent: '',
+							selections: null,
+							state: defaultMessageState,
+						})
+						shouldSendAnotherMessage = true
+						this._setStreamState(threadId, { isRunning: 'idle', interrupt: 'not_needed' })
+						break
+					}
 					// error, should retry
 					if (nAttempts < CHAT_RETRIES) {
 						shouldRetryLLM = true
@@ -1260,6 +1277,37 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 					else { shouldSendAnotherMessage = true }
 
 					this._setStreamState(threadId, { isRunning: 'idle', interrupt: 'not_needed' }) // just decorative, for clarity
+				} else if (chatMode === 'agent' && autoContinueCount < 2) {
+					// Check if there are pending/in_progress todos or an unfinished announced step
+					const threadMsgs = this.state.allThreads[threadId]?.messages ?? []
+					let hasPendingTodos = false
+					for (let i = threadMsgs.length - 1; i >= 0; i--) {
+						const m = threadMsgs[i]
+						if (m.role === 'tool' && m.name === 'todo_list' && (m.type === 'success' || m.type === 'running_now')) {
+							const todos = (m.params as any)?.todos ?? (m.result as any)?.todos
+							if (Array.isArray(todos)) {
+								hasPendingTodos = todos.some((t: any) => t?.status === 'pending' || t?.status === 'in_progress')
+							}
+							break
+						}
+					}
+					const trimmedText = (info.fullText || '').trim()
+					const announcesNextStep = nMessagesSent < 10 && (
+						trimmedText.endsWith(':') ||
+						/\b(je commence par|je vais maintenant|i will now|let me|next,?\s*i'll|starting with)\b/i.test(trimmedText)
+					)
+					if (hasPendingTodos || announcesNextStep) {
+						autoContinueCount += 1
+						this._addMessageToThread(threadId, {
+							role: 'user',
+							content: 'Continue executing the next step immediately with tool calls until the task is complete and verified.',
+							displayContent: '',
+							selections: null,
+							state: defaultMessageState,
+						})
+						shouldSendAnotherMessage = true
+						this._setStreamState(threadId, { isRunning: 'idle', interrupt: 'not_needed' })
+					}
 				}
 
 			} // end while (attempts)

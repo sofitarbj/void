@@ -484,7 +484,7 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 			}
 			if (thinkLoopNotice) {
 				if (!fullTextSoFar && !toolCallsByIndex.size) {
-					onError({ message: `${thinkLoopNotice} Tip: switch to incremental file-by-file creation or retry.`, fullError: null })
+					onError({ message: `[THINK_LIMIT] ${thinkLoopNotice} Tip: switch to incremental file-by-file creation or retry.`, fullError: null })
 					return
 				}
 				const finalText = fullTextSoFar

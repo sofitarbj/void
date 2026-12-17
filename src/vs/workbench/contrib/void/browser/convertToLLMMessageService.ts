@@ -39,6 +39,7 @@ type SimpleLLMMessage = {
 } | {
 	role: 'assistant';
 	content: string;
+	reasoning?: string;
 	anthropicReasoning: AnthropicReasoning[] | null;
 }
 
@@ -93,9 +94,21 @@ openai on developer system message - https://cdn.openai.com/spec/model-spec-2024
 */
 
 
-const prepareMessages_openai_tools = (messages: SimpleLLMMessage[]): AnthropicOrOpenAILLMMessage[] => {
+const MAX_REASONING_CONTENT_CHARS_PER_STEP = 8_000
+
+const prepareMessages_openai_tools = (messages: SimpleLLMMessage[], includeReasoningContent: boolean): AnthropicOrOpenAILLMMessage[] => {
 
 	const newMessages: OpenAILLMChatMessage[] = [];
+
+	// Only attach reasoning_content for assistant messages after the last user message
+	// (current agent tool-call turn) to preserve KV cache and save tokens on prior turns.
+	let lastUserIdx = -1
+	for (let j = messages.length - 1; j >= 0; j -= 1) {
+		if (messages[j].role === 'user') {
+			lastUserIdx = j
+			break
+		}
+	}
 
 	for (let i = 0; i < messages.length; i += 1) {
 		const currMsg = messages[i]
@@ -108,6 +121,16 @@ const prepareMessages_openai_tools = (messages: SimpleLLMMessage[]): AnthropicOr
 					newMessages.push({ role: 'user', content: multimodal } as any)
 					continue
 				}
+			}
+			if (currMsg.role === 'assistant') {
+				const outMsg: any = { role: 'assistant', content: currMsg.content }
+				if (includeReasoningContent && i > lastUserIdx && currMsg.reasoning) {
+					outMsg.reasoning_content = currMsg.reasoning.length > MAX_REASONING_CONTENT_CHARS_PER_STEP
+						? currMsg.reasoning.slice(0, MAX_REASONING_CONTENT_CHARS_PER_STEP) + '...'
+						: currMsg.reasoning
+				}
+				newMessages.push(outMsg)
+				continue
 			}
 			newMessages.push(currMsg)
 			continue
@@ -305,6 +328,7 @@ const prepareOpenAIOrAnthropicMessages = ({
 	supportsSystemMessage,
 	specialToolFormat,
 	supportsAnthropicReasoning,
+	includeReasoningContent,
 	contextWindow,
 	reservedOutputTokenSpace,
 }: {
@@ -314,6 +338,7 @@ const prepareOpenAIOrAnthropicMessages = ({
 	supportsSystemMessage: false | 'system-role' | 'developer-role' | 'separated',
 	specialToolFormat: 'openai-style' | 'anthropic-style' | undefined,
 	supportsAnthropicReasoning: boolean,
+	includeReasoningContent?: boolean,
 	contextWindow: number,
 	reservedOutputTokenSpace: number | null | undefined,
 }): { messages: AnthropicOrOpenAILLMMessage[], separateSystemMessage: string | undefined } => {
@@ -388,9 +413,22 @@ const prepareOpenAIOrAnthropicMessages = ({
 	// Account for native tool JSON schema overhead (~23 tools) when using native tool calling
 	const toolSchemaOverheadChars = specialToolFormat ? Math.min(12_000, Math.floor(contextWindow * CHARS_PER_TOKEN * 0.25)) : 0
 
+	let lastUserIdxForBudget = -1
+	for (let j = messages.length - 1; j >= 0; j -= 1) {
+		if (messages[j].role === 'user') {
+			lastUserIdxForBudget = j
+			break
+		}
+	}
+
 	let totalLen = toolSchemaOverheadChars
-	for (const m of messages) {
+	for (let idx = 0; idx < messages.length; idx += 1) {
+		const m = messages[idx]
 		totalLen += m.content.length
+		// Account for reasoning_content attached on current turn's assistant messages
+		if (includeReasoningContent && m.role === 'assistant' && idx > lastUserIdxForBudget && m.reasoning) {
+			totalLen += Math.min(m.reasoning.length, MAX_REASONING_CONTENT_CHARS_PER_STEP)
+		}
 		// Account for tool_call rawParams & metadata in budget
 		if (m.role === 'tool') {
 			totalLen += JSON.stringify(m.rawParams ?? {}).length + (m.name?.length ?? 0) + 64
@@ -455,7 +493,7 @@ const prepareOpenAIOrAnthropicMessages = ({
 		llmChatMessages = prepareMessages_anthropic_tools(messages as SimpleLLMMessage[], supportsAnthropicReasoning)
 	}
 	else if (specialToolFormat === 'openai-style') {
-		llmChatMessages = prepareMessages_openai_tools(messages as SimpleLLMMessage[])
+		llmChatMessages = prepareMessages_openai_tools(messages as SimpleLLMMessage[], !!includeReasoningContent)
 	}
 	const llmMessages = llmChatMessages
 
@@ -591,15 +629,17 @@ const prepareMessages = (params: {
 
 	const specialFormat = params.specialToolFormat // this is just for ts stupidness
 
+	const includeReasoningContent = ['codeen', 'deepseek', 'openRouter', 'openAICompatible', 'vLLM', 'lmStudio', 'liteLLM', 'groq', 'ollama', 'mlx'].includes(params.providerName)
+
 	// if need to convert to gemini style of messaes, do that (treat as anthropic style, then convert to gemini style)
 	if (params.providerName === 'gemini' || specialFormat === 'gemini-style') {
-		const res = prepareOpenAIOrAnthropicMessages({ ...params, specialToolFormat: specialFormat === 'gemini-style' ? 'anthropic-style' : undefined })
+		const res = prepareOpenAIOrAnthropicMessages({ ...params, includeReasoningContent: false, specialToolFormat: specialFormat === 'gemini-style' ? 'anthropic-style' : undefined })
 		const messages = res.messages as AnthropicLLMChatMessage[]
 		const messages2 = prepareGeminiMessages(messages)
 		return { messages: messages2, separateSystemMessage: res.separateSystemMessage }
 	}
 
-	return prepareOpenAIOrAnthropicMessages({ ...params, specialToolFormat: specialFormat })
+	return prepareOpenAIOrAnthropicMessages({ ...params, includeReasoningContent, specialToolFormat: specialFormat })
 }
 
 
@@ -705,6 +745,7 @@ class ConvertToLLMMessageService extends Disposable implements IConvertToLLMMess
 				simpleLLMMessages.push({
 					role: m.role,
 					content: m.displayContent,
+					reasoning: m.reasoning,
 					anthropicReasoning: m.anthropicReasoning,
 				})
 			}

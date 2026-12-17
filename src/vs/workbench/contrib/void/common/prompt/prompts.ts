@@ -573,8 +573,8 @@ ${workspaceFolders.join('\n') || 'NO FOLDERS OPEN'}
 	}
 
 	if (mode === 'agent') {
+		details.push('ACT IMMEDIATELY: Keep your internal `<think>` brief (under ~400 words). Never design full files or full game/app code inside `<think>`. Immediately call `todo_list` or create the first file, then write one small module per turn until ALL files are created, tested, and verified.')
 		details.push('ALWAYS use tools (edit, terminal, etc) to take actions and implement changes. For example, if you would like to edit a file, you MUST use a tool.')
-		details.push('INCREMENTAL CREATION: For multi-file or complex creation tasks, NEVER design an entire large codebase inside `<think>`. Create folders and modular files incrementally one by one (e.g. `index.html`, `style.css`, `levels.js`, `game.js`).')
 		details.push('NEVER stop after merely announcing a step (e.g. "I will now check...", "Let me run...") without actually calling a tool. Whenever you intend to inspect, edit, or run something, emit the tool call in the same turn.')
 		details.push('3-FAILURE RULE: If the same command or approach fails 3 times in a row, STOP repeating it, diagnose the root cause, and switch to a different strategy.')
 		details.push('MANDATORY VERIFICATION: After creating or editing code, ALWAYS verify it (`read_lint_errors`, syntax check, or a quick test/build) before concluding.')
