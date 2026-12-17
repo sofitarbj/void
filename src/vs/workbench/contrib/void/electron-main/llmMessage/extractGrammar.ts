@@ -13,7 +13,7 @@ import { ChatMode } from '../../common/voidSettingsTypes.js'
 
 // =============== reasoning ===============
 
-export const detectThinkLoop = (reasoning: string, maxChars = 24_000): string | null => {
+export const detectThinkLoop = (reasoning: string, maxChars = 80_000): string | null => {
 	if (!reasoning) return null
 	if (reasoning.length > maxChars) {
 		return `Reasoning exceeded ${maxChars} characters and was stopped to prevent an infinite loop.`

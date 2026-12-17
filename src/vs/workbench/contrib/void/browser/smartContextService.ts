@@ -103,6 +103,50 @@ class SmartContextService extends Disposable implements ISmartContextService {
 		return text;
 	}
 
+	private _extractStructuredSummary(allMessages: { role: string; content: string }[], olderMessages: { role: string; content: string }[], stepLines: string[]): string {
+		const firstUser = allMessages.find(m => m.role === 'user');
+		const initialGoal = firstUser ? firstUser.content.slice(0, 300).replace(/\s+/g, ' ').trim() : '';
+
+		// Extract mentioned file paths (Windows & POSIX) from older messages
+		const filePaths = new Set<string>();
+		const errorSnippets: string[] = [];
+		let latestTodoState = '';
+
+		for (const m of olderMessages) {
+			const c = m.content || '';
+			// Capture latest todo_list / task progress state if present
+			if (/"status"\s*:\s*"(?:pending|in_progress|completed)"/.test(c) || /\[[ x/]\]\s+\S/.test(c)) {
+				latestTodoState = c.slice(0, 500).replace(/\s+/g, ' ').trim();
+			}
+			// Capture file paths
+			const pathMatches = c.match(/(?:[a-zA-Z]:\\[^\s"'`<>|]+|(?:\/[\w.-]+){2,}\.\w+|\b[\w.-]+\/[\w./-]+\.\w+)/g);
+			if (pathMatches) {
+				for (const p of pathMatches) {
+					if (p.length < 180) filePaths.add(p);
+					if (filePaths.size >= 20) break;
+				}
+			}
+			// Capture key errors
+			if (m.role === 'tool' && /\b(error|failed|exception|exit code [1-9]|ENOENT|TS\d{4})\b/i.test(c)) {
+				const errLine = c.split('\n').find(l => /\b(error|failed|exception|exit code [1-9]|ENOENT|TS\d{4})\b/i.test(l));
+				if (errLine && errorSnippets.length < 5) {
+					errorSnippets.push(errLine.trim().slice(0, 160));
+				}
+			}
+		}
+
+		const sections: string[] = [];
+		if (initialGoal) sections.push(`## Initial User Goal\n${initialGoal}`);
+		if (latestTodoState) sections.push(`## Latest Plan / Todo State\n${latestTodoState}`);
+		if (filePaths.size > 0) sections.push(`## Files Read / Modified\n${Array.from(filePaths).map(f => `- ${f}`).join('\n')}`);
+		if (errorSnippets.length > 0) sections.push(`## Key Errors Seen\n${errorSnippets.map(e => `- ${e}`).join('\n')}`);
+		if (stepLines.length > 0) sections.push(`## Earlier Steps\n${stepLines.join('\n')}`);
+
+		return sections.length > 0
+			? `<conversation_history_summary>\n${sections.join('\n\n')}\n</conversation_history_summary>`
+			: '';
+	}
+
 	compressHistory(
 		messages: { role: string; content: string }[],
 		maxTokens: number,
@@ -146,7 +190,7 @@ class SmartContextService extends Disposable implements ISmartContextService {
 				const summaryParts = olderExchanges.map((ex, i) => {
 					const head = ex[0];
 					const toolCount = ex.filter(m => m.role === 'tool').length;
-					const snippet = head.content.slice(0, 100).replace(/\n/g, ' ');
+					const snippet = head.content.slice(0, 120).replace(/\n/g, ' ');
 					const toolNote = toolCount > 0 ? ` [${toolCount} tool result(s)]` : '';
 					return `[Step ${i + 1}] ${head.role}: ${snippet}...${toolNote}`;
 				});
@@ -157,7 +201,7 @@ class SmartContextService extends Disposable implements ISmartContextService {
 					recentMessages = recentMessages.slice(1);
 				}
 
-				const summary = `<conversation_history_summary>\n${summaryParts.join('\n')}\n</conversation_history_summary>`;
+				const summary = this._extractStructuredSummary(messages, olderExchanges.flat(), summaryParts);
 				return { recentMessages, summary };
 			}
 		}
@@ -170,8 +214,8 @@ class SmartContextService extends Disposable implements ISmartContextService {
 			const userMsg = turn.find(m => m.role === 'user');
 			const assistantMsg = turn.find(m => m.role === 'assistant');
 			const toolCount = turn.filter(m => m.role === 'tool').length;
-			const userSnippet = userMsg ? userMsg.content.slice(0, 80).replace(/\n/g, ' ') : '';
-			const assistantSnippet = assistantMsg ? assistantMsg.content.slice(0, 80).replace(/\n/g, ' ') : '';
+			const userSnippet = userMsg ? userMsg.content.slice(0, 100).replace(/\n/g, ' ') : '';
+			const assistantSnippet = assistantMsg ? assistantMsg.content.slice(0, 100).replace(/\n/g, ' ') : '';
 			const toolNote = toolCount > 0 ? ` (${toolCount} tool call(s))` : '';
 			return `[Turn ${i + 1}] User: ${userSnippet}... → Assistant: ${assistantSnippet}...${toolNote}`;
 		});
@@ -182,8 +226,8 @@ class SmartContextService extends Disposable implements ISmartContextService {
 			recentMessages = recentMessages.slice(1);
 		}
 
-		const summary = summaryParts.length > 0
-			? `<conversation_history_summary>\n${summaryParts.join('\n')}\n</conversation_history_summary>`
+		const summary = olderTurns.length > 0
+			? this._extractStructuredSummary(messages, olderTurns.flat(), summaryParts)
 			: '';
 
 		return { recentMessages, summary };

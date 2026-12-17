@@ -340,6 +340,14 @@ export const builtinTools: {
 		}
 	},
 
+	read_terminal: {
+		name: 'read_terminal',
+		description: `Read the latest output/logs of a persistent terminal started with run_persistent_command.`,
+		params: {
+			persistent_terminal_id: { description: 'Persistent terminal ID to read.' },
+		}
+	},
+
 	kill_persistent_terminal: {
 		name: 'kill_persistent_terminal',
 		description: `Close a persistent terminal.`,
@@ -556,7 +564,7 @@ ${workspaceFolders.join('\n') || 'NO FOLDERS OPEN'}
 	if (mode === 'agent' || mode === 'gather') {
 		details.push(`Only call tools if they help you accomplish the user's goal. If the user simply says hi or asks you a question that you can answer without tools, then do NOT use tools.`)
 		details.push(`If you think you should use tools, you do not need to ask for permission.`)
-		details.push('Only use ONE tool call at a time.')
+		details.push('You may batch multiple independent read/search or file-creation tool calls in a single turn when helpful.')
 		details.push(`NEVER say something like "I'm going to use \`tool_name\`". Instead, describe at a high level what the tool will do, like "I'm going to list all files in the ___ directory", etc.`)
 		details.push(`Many tools only work if the user has a workspace open.`)
 	}
@@ -566,8 +574,11 @@ ${workspaceFolders.join('\n') || 'NO FOLDERS OPEN'}
 
 	if (mode === 'agent') {
 		details.push('ALWAYS use tools (edit, terminal, etc) to take actions and implement changes. For example, if you would like to edit a file, you MUST use a tool.')
+		details.push('INCREMENTAL CREATION: For multi-file or complex creation tasks, NEVER design an entire large codebase inside `<think>`. Create folders and modular files incrementally one by one (e.g. `index.html`, `style.css`, `levels.js`, `game.js`).')
 		details.push('NEVER stop after merely announcing a step (e.g. "I will now check...", "Let me run...") without actually calling a tool. Whenever you intend to inspect, edit, or run something, emit the tool call in the same turn.')
 		details.push('3-FAILURE RULE: If the same command or approach fails 3 times in a row, STOP repeating it, diagnose the root cause, and switch to a different strategy.')
+		details.push('MANDATORY VERIFICATION: After creating or editing code, ALWAYS verify it (`read_lint_errors`, syntax check, or a quick test/build) before concluding.')
+		details.push('RUNTIMES & SERVER QA: When starting a new project, quickly check available runtimes/scripts (`node -v`, `python --version`, `package.json`). When launching a local server via `run_persistent_command`, verify its logs/health with `read_terminal` or `read_url_content` before concluding.')
 		details.push('Prioritize taking as many steps as you need to complete your request over stopping early.')
 		details.push(`You will OFTEN need to gather context before making a change. Do not immediately make a change unless you have ALL relevant context.`)
 		details.push(`ALWAYS have maximal certainty in a change BEFORE you make it. If you need more information about a file, variable, function, or type, you should inspect it, search it, or take all required actions to maximize your certainty that your change is correct.`)

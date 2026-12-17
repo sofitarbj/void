@@ -118,6 +118,7 @@ type WhenMounted = {
 
 export type ThreadType = {
 	id: string; // store the id here too
+	title?: string; // auto-generated concise title from first user prompt
 	createdAt: string; // ISO string
 	lastModified: string; // ISO string
 
@@ -315,6 +316,7 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 	private readonly _agentCores = new Map<string, CodeenAgentCore>();
 	private readonly _turnMessageCounts = new Map<string, number>();
 	private readonly _consecutiveToolFailures = new Map<string, { key: string; count: number }>();
+	private readonly _pendingToolCalls = new Map<string, RawToolCallObj[]>();
 
 	private _getAgentCore(threadId: string): CodeenAgentCore {
 		let core = this._agentCores.get(threadId);
@@ -921,18 +923,93 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 		if (!callThisToolFirst) {
 			this._turnMessageCounts.set(threadId, 0);
 			this._consecutiveToolFailures.delete(threadId);
+			this._pendingToolCalls.delete(threadId);
 		}
 		let nMessagesSent = this._turnMessageCounts.get(threadId) ?? 0
 		let shouldSendAnotherMessage = true
 		let isRunningWhenEnd: IsRunningType = undefined
 
+		// Helper to execute a batch of tool calls sequentially, queuing any remaining calls if user approval is required
+		const runToolBatch = async (calls: RawToolCallObj[]): Promise<'interrupted' | 'awaiting_user' | 'done'> => {
+			const mcpTools = this._mcpService.getMCPTools()
+			for (let i = 0; i < calls.length; i++) {
+				const tc = calls[i]
+				const mcpTool = mcpTools?.find(t => t.name === tc.name)
+				const { awaitingUserApproval, interrupted } = await this._runToolCall(
+					threadId,
+					tc.name,
+					tc.id,
+					mcpTool?.mcpServerName,
+					{ preapproved: false, unvalidatedToolParams: tc.rawParams },
+					tc.thoughtSignature,
+				)
+				if (interrupted) {
+					this._pendingToolCalls.delete(threadId)
+					return 'interrupted'
+				}
+				if (awaitingUserApproval) {
+					const remaining = calls.slice(i + 1)
+					if (remaining.length > 0) this._pendingToolCalls.set(threadId, remaining)
+					else this._pendingToolCalls.delete(threadId)
+					return 'awaiting_user'
+				}
+				// 3-failure rule: track consecutive identical tool failures and inject a strategy-switch hint
+				const currMessages = this.state.allThreads[threadId]?.messages
+				const lastToolMsg = currMessages?.[currMessages.length - 1]
+				if (lastToolMsg && lastToolMsg.role === 'tool') {
+					const isCommandTimeoutOrFail =
+						(lastToolMsg.name === 'run_command' || lastToolMsg.name === 'run_persistent_command') &&
+						lastToolMsg.type === 'success' &&
+						((lastToolMsg.result as any)?.resolveReason?.type === 'timeout' || /exit code:\s*[1-9]|timed out|Command failed/i.test(lastToolMsg.content ?? ''))
+					const isFailure = lastToolMsg.type === 'tool_error' || lastToolMsg.type === 'invalid_params' || lastToolMsg.type === 'rejected' || isCommandTimeoutOrFail
+					if (isFailure) {
+						const errKey = `${lastToolMsg.name}:${(lastToolMsg.content ?? '').slice(0, 160).trim()}`
+						const prev = this._consecutiveToolFailures.get(threadId)
+						const nextCount = prev && prev.key === errKey ? prev.count + 1 : 1
+						if (nextCount >= 3) {
+							const hint = '\n\n[SYSTEM HINT — 3-FAILURE RULE]: This exact tool call has failed 3 times in a row. Stop repeating the same command or approach immediately. Analyze the root cause and switch to a different strategy or tool.'
+							if (!(lastToolMsg.content ?? '').includes('[SYSTEM HINT — 3-FAILURE RULE]')) {
+								this._updateLatestTool(threadId, {
+									...lastToolMsg,
+									content: (lastToolMsg.content ?? '') + hint,
+								} as ToolMessage<ToolName>)
+							}
+							this._consecutiveToolFailures.delete(threadId)
+						} else {
+							this._consecutiveToolFailures.set(threadId, { key: errKey, count: nextCount })
+						}
+					} else {
+						this._consecutiveToolFailures.delete(threadId)
+					}
+				}
+				this._setStreamState(threadId, { isRunning: 'idle', interrupt: 'not_needed' })
+			}
+			this._pendingToolCalls.delete(threadId)
+			return 'done'
+		}
+
 		// before enter loop, call tool
 		if (callThisToolFirst) {
 			const { interrupted } = await this._runToolCall(threadId, callThisToolFirst.name, callThisToolFirst.id, callThisToolFirst.mcpServerName, { preapproved: true, unvalidatedToolParams: callThisToolFirst.rawParams, validatedParams: callThisToolFirst.params }, (callThisToolFirst as any).thoughtSignature)
 			if (interrupted) {
+				this._pendingToolCalls.delete(threadId)
 				this._setStreamState(threadId, undefined)
 				this._addUserCheckpoint({ threadId })
 				return
+			}
+			// Drain any remaining queued tool calls from the same multi-tool turn
+			const queuedCalls = this._pendingToolCalls.get(threadId)
+			if (queuedCalls && queuedCalls.length > 0) {
+				const batchRes = await runToolBatch(queuedCalls)
+				if (batchRes === 'interrupted') {
+					this._setStreamState(threadId, undefined)
+					this._addUserCheckpoint({ threadId })
+					return
+				}
+				if (batchRes === 'awaiting_user') {
+					shouldSendAnotherMessage = false
+					isRunningWhenEnd = 'awaiting_user'
+				}
 			}
 		}
 		this._setStreamState(threadId, { isRunning: 'idle', interrupt: 'not_needed' })  // just decorative, for clarity
@@ -984,8 +1061,8 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 					);
 				}
 
-				// 4. Limite de tours de boucle (Max 15)
-				const MAX_AGENT_TURNS = 15;
+				// 4. Limite de tours de boucle (Max 40)
+				const MAX_AGENT_TURNS = 40;
 				if (nMessagesSent >= MAX_AGENT_TURNS) {
 					this._addMessageToThread(threadId, {
 						role: 'assistant',
@@ -1024,7 +1101,7 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 				nAttempts += 1
 
 				type ResTypes =
-					| { type: 'llmDone', toolCall?: RawToolCallObj, info: { fullText: string, fullReasoning: string, anthropicReasoning: AnthropicReasoning[] | null } }
+					| { type: 'llmDone', toolCall?: RawToolCallObj, toolCalls?: RawToolCallObj[], info: { fullText: string, fullReasoning: string, anthropicReasoning: AnthropicReasoning[] | null } }
 					| { type: 'llmError', error?: { message: string; fullError: Error | null; } }
 					| { type: 'llmAborted' }
 
@@ -1043,6 +1120,7 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 					break
 				}
 
+				const llmStartTime = Date.now()
 				const llmCancelToken = this._llmMessageService.sendLLMMessage({
 					messagesType: 'chatMessages',
 					chatMode,
@@ -1055,7 +1133,7 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 					onText: ({ fullText, fullReasoning, toolCall }) => {
 						this._setStreamState(threadId, { isRunning: 'LLM', llmInfo: { displayContentSoFar: fullText, reasoningSoFar: fullReasoning, toolCallSoFar: toolCall ?? null }, interrupt: Promise.resolve(() => { if (llmCancelToken) this._llmMessageService.abort(llmCancelToken) }) })
 					},
-					onFinalMessage: async ({ fullText, fullReasoning, toolCall, anthropicReasoning, tokenUsage }: any) => {
+					onFinalMessage: async ({ fullText, fullReasoning, toolCall, toolCalls, anthropicReasoning, tokenUsage }: any) => {
 						// Record the request for budget tracking
 						const estimatedTokens = Math.round((fullText.length + fullReasoning.length) / 4);
 						this._budgetService.recordRequest(estimatedTokens);
@@ -1088,7 +1166,7 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 								costInCents: costCents
 							});
 						}
-						resMessageIsDonePromise({ type: 'llmDone', toolCall, info: { fullText, fullReasoning, anthropicReasoning } }) // resolve with tool calls
+						resMessageIsDonePromise({ type: 'llmDone', toolCall, toolCalls, info: { fullText, fullReasoning, anthropicReasoning } }) // resolve with tool calls
 					},
 					onError: async (error) => {
 						if (chatMode === 'agent') {
@@ -1156,55 +1234,30 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 				}
 
 				// llm res success
-				const { toolCall, info } = llmRes
+				const { toolCall, toolCalls, info } = llmRes
+				const reasoningDurationSec = info.fullReasoning ? Math.max(1, Math.round((Date.now() - llmStartTime) / 1000)) : undefined
 
-				this._addMessageToThread(threadId, { role: 'assistant', displayContent: info.fullText, reasoning: info.fullReasoning, anthropicReasoning: info.anthropicReasoning })
+				this._addMessageToThread(threadId, {
+					role: 'assistant',
+					displayContent: info.fullText,
+					reasoning: info.fullReasoning,
+					anthropicReasoning: info.anthropicReasoning,
+					reasoningDurationSec,
+					createdAt: Date.now(),
+				})
 
 				this._setStreamState(threadId, { isRunning: 'idle', interrupt: 'not_needed' }) // just decorative for clarity
 
-				// call tool if there is one
-				if (toolCall) {
-					const mcpTools = this._mcpService.getMCPTools()
-					const mcpTool = mcpTools?.find(t => t.name === toolCall.name)
-
-					const { awaitingUserApproval, interrupted } = await this._runToolCall(threadId, toolCall.name, toolCall.id, mcpTool?.mcpServerName, { preapproved: false, unvalidatedToolParams: toolCall.rawParams }, toolCall.thoughtSignature)
-					if (interrupted) {
+				// call tool(s) if there are any
+				const callsToRun: RawToolCallObj[] = (toolCalls && toolCalls.length > 0) ? toolCalls : (toolCall ? [toolCall] : [])
+				if (callsToRun.length > 0) {
+					const batchRes = await runToolBatch(callsToRun)
+					if (batchRes === 'interrupted') {
 						this._setStreamState(threadId, undefined)
 						return
 					}
-					if (awaitingUserApproval) { isRunningWhenEnd = 'awaiting_user' }
-					else {
-						shouldSendAnotherMessage = true
-						// 3-failure rule: track consecutive identical tool failures and inject a strategy-switch hint
-						const currMessages = this.state.allThreads[threadId]?.messages
-						const lastToolMsg = currMessages?.[currMessages.length - 1]
-						if (lastToolMsg && lastToolMsg.role === 'tool') {
-							const isCommandTimeoutOrFail =
-								(lastToolMsg.name === 'run_command' || lastToolMsg.name === 'run_persistent_command') &&
-								lastToolMsg.type === 'success' &&
-								((lastToolMsg.result as any)?.resolveReason?.type === 'timeout' || /exit code:\s*[1-9]|timed out|Command failed/i.test(lastToolMsg.content ?? ''))
-							const isFailure = lastToolMsg.type === 'tool_error' || lastToolMsg.type === 'invalid_params' || lastToolMsg.type === 'rejected' || isCommandTimeoutOrFail
-							if (isFailure) {
-								const errKey = `${lastToolMsg.name}:${(lastToolMsg.content ?? '').slice(0, 160).trim()}`
-								const prev = this._consecutiveToolFailures.get(threadId)
-								const nextCount = prev && prev.key === errKey ? prev.count + 1 : 1
-								if (nextCount >= 3) {
-									const hint = '\n\n[SYSTEM HINT — 3-FAILURE RULE]: This exact tool call has failed 3 times in a row. Stop repeating the same command or approach immediately. Analyze the root cause and switch to a different strategy or tool.'
-									if (!(lastToolMsg.content ?? '').includes('[SYSTEM HINT — 3-FAILURE RULE]')) {
-										this._updateLatestTool(threadId, {
-											...lastToolMsg,
-											content: (lastToolMsg.content ?? '') + hint,
-										} as ToolMessage<ToolName>)
-									}
-									this._consecutiveToolFailures.delete(threadId)
-								} else {
-									this._consecutiveToolFailures.set(threadId, { key: errKey, count: nextCount })
-								}
-							} else {
-								this._consecutiveToolFailures.delete(threadId)
-							}
-						}
-					}
+					if (batchRes === 'awaiting_user') { isRunningWhenEnd = 'awaiting_user' }
+					else { shouldSendAnotherMessage = true }
 
 					this._setStreamState(threadId, { isRunning: 'idle', interrupt: 'not_needed' }) // just decorative, for clarity
 				}
@@ -1609,6 +1662,28 @@ We only need to do it for files that were edited since `from`, ie files between 
 		// add user's message to chat history
 		const instructions = userMessage
 		const currSelns: StagingSelectionItem[] = _chatSelections ?? thread.state.stagingSelections
+
+		// Auto-generate a clean concise thread title on first user prompt
+		if (!thread.title && instructions.trim()) {
+			const cleanTitle = instructions
+				.replace(/```[\s\S]*?```/g, ' ')
+				.replace(/<attached_file[^>]*>[\s\S]*?<\/attached_file>/g, ' ')
+				.replace(/[#*_`>\r\n]+/g, ' ')
+				.replace(/\s+/g, ' ')
+				.trim()
+			if (cleanTitle) {
+				const autoTitle = cleanTitle.length > 48 ? cleanTitle.slice(0, 47).trimEnd() + '…' : cleanTitle
+				const currentThread = this.state.allThreads[threadId]
+				if (currentThread) {
+					const updatedThreads: ChatThreads = {
+						...this.state.allThreads,
+						[threadId]: { ...currentThread, title: autoTitle },
+					}
+					this._storeAllThreads(updatedThreads)
+					this._setState({ allThreads: updatedThreads })
+				}
+			}
+		}
 
 		const userMessageContent = await chat_userMessageContent(instructions, currSelns, { directoryStrService: this._directoryStringService, fileService: this._fileService }) // user message + names of files (NOT content)
 		const userHistoryElt: ChatMessage = { role: 'user', content: userMessageContent, displayContent: instructions, selections: currSelns, images: images?.length ? images : undefined, state: defaultMessageState }
@@ -2021,6 +2096,7 @@ We only need to do it for files that were edited since `from`, ie files between 
 		this._agentCores.delete(threadId)
 		this._turnMessageCounts.delete(threadId)
 		this._consecutiveToolFailures.delete(threadId)
+		this._pendingToolCalls.delete(threadId)
 		delete this.streamState[threadId]
 
 		// delete the thread

@@ -354,9 +354,11 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 	const nativeToolsObj = potentialTools && specialToolFormat === 'openai-style' ?
 		{
 			tools: potentialTools,
-			...(providerName === 'codeen' ? { parallel_tool_calls: false } : {}),
 		} as const
 		: {}
+
+	const reservedOutputTokens = getReservedOutputTokenSpace(providerName, modelName_, { isReasoningEnabled: !!reasoningInfo?.isReasoningEnabled, overridesOfModel })
+	const maxOutputTokens = reservedOutputTokens && reservedOutputTokens > 0 ? Math.max(4_096, reservedOutputTokens) : undefined
 
 	const abortController = new AbortController()
 	_setAborter(() => abortController.abort())
@@ -372,9 +374,9 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 		model: modelName,
 		messages: convertedMessages as any,
 		stream: true,
+		...(maxOutputTokens ? { max_tokens: maxOutputTokens } : {}),
 		...nativeToolsObj,
 		...includeInPayload,
-		// max_completion_tokens: maxTokens,
 	}
 
 	// open source models - manually parse think tokens
@@ -481,6 +483,10 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 
 			}
 			if (thinkLoopNotice) {
+				if (!fullTextSoFar && !toolCallsByIndex.size) {
+					onError({ message: `${thinkLoopNotice} Tip: switch to incremental file-by-file creation or retry.`, fullError: null })
+					return
+				}
 				const finalText = fullTextSoFar
 					? `${fullTextSoFar}\n\n[${thinkLoopNotice}]`
 					: `[${thinkLoopNotice}]`
@@ -488,8 +494,12 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 				return
 			}
 			// on final
-			const primaryTool = toolCallsByIndex.get(0) ?? toolCallsByIndex.values().next().value
-			if (!fullTextSoFar && !fullReasoningSoFar && !primaryTool?.name) {
+			const sortedToolEntries = [...toolCallsByIndex.entries()]
+				.sort((a, b) => a[0] - b[0])
+				.map(([, entry]) => entry)
+				.filter(entry => !!entry.name)
+
+			if (!fullTextSoFar && !fullReasoningSoFar && sortedToolEntries.length === 0) {
 				if (finishReason === 'content_filter') {
 					onError({ message: 'Void: Response was blocked by the model content filter.', fullError: null })
 				}
@@ -497,14 +507,24 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 					onError({ message: 'Void: Response from model was empty.', fullError: null })
 				}
 			}
-			else if (primaryTool?.name) {
-				const toolCall = rawToolCallObjOfParamsStr(primaryTool.name, primaryTool.args, primaryTool.id || generateUuid())
-				if (!toolCall) {
-					const truncNote = finishReason === 'length' ? ' (response was truncated by max output length)' : ''
-					onError({ message: `Invalid or truncated JSON arguments for tool "${primaryTool.name}"${truncNote}.`, fullError: null })
-					return
+			else if (sortedToolEntries.length > 0) {
+				const parsedToolCalls: RawToolCallObj[] = []
+				for (const entry of sortedToolEntries) {
+					const tc = rawToolCallObjOfParamsStr(entry.name, entry.args, entry.id || generateUuid())
+					if (!tc) {
+						const truncNote = finishReason === 'length' ? ' (response was truncated by max output length)' : ''
+						onError({ message: `Invalid or truncated JSON arguments for tool "${entry.name}"${truncNote}.`, fullError: null })
+						return
+					}
+					parsedToolCalls.push(tc)
 				}
-				onFinalMessage({ fullText: fullTextSoFar, fullReasoning: fullReasoningSoFar, anthropicReasoning: null, toolCall });
+				onFinalMessage({
+					fullText: fullTextSoFar,
+					fullReasoning: fullReasoningSoFar,
+					anthropicReasoning: null,
+					toolCall: parsedToolCalls[0],
+					toolCalls: parsedToolCalls,
+				});
 			}
 			else {
 				onFinalMessage({ fullText: fullTextSoFar, fullReasoning: fullReasoningSoFar, anthropicReasoning: null });

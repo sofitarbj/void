@@ -22,6 +22,20 @@ const optionsEqual = (m1: ModelOption[], m2: ModelOption[]) => {
 	return true
 }
 
+const formatModelDisplayName = (modelName: string): string => {
+	const trimmed = modelName.trim()
+	// Strip long Fireworks / cloud registry prefixes like `accounts/fireworks/models/<id>`
+	const accountsMatch = trimmed.match(/^accounts\/[^/]+\/models\/(.+)$/i)
+	if (accountsMatch?.[1]) return accountsMatch[1]
+	// Strip multi-segment path prefixes (e.g. `providers/org/models/<id>` or `models/<id>`)
+	if (trimmed.includes('/')) {
+		const segments = trimmed.split('/').filter(Boolean)
+		if (segments.length >= 3) return segments[segments.length - 1]
+		if (segments.length === 2 && segments[0].toLowerCase() === 'models') return segments[1]
+	}
+	return trimmed
+}
+
 const ModelSelectBox = ({ options, featureName, className }: { options: ModelOption[], featureName: FeatureName, className: string }) => {
 	const accessor = useAccessor()
 	const voidSettingsService = accessor.get('IVoidSettingsService')
@@ -39,8 +53,8 @@ const ModelSelectBox = ({ options, featureName, className }: { options: ModelOpt
 		options={options}
 		selectedOption={selectedOption}
 		onChangeOption={onChangeOption}
-		getOptionDisplayName={(option) => option.selection.modelName}
-		getOptionDropdownName={(option) => option.selection.modelName}
+		getOptionDisplayName={(option) => formatModelDisplayName(option.selection.modelName)}
+		getOptionDropdownName={(option) => formatModelDisplayName(option.selection.modelName)}
 		getOptionDropdownDetail={(option) => option.selection.providerName}
 		getOptionsEqual={(a, b) => optionsEqual([a], [b])}
 		className={className}

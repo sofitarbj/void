@@ -62,6 +62,7 @@ export type BuiltinToolCallParams = {
 	'run_command': { command: string; cwd: string | null, terminalId: string, timeoutMs?: number | null },
 	'open_persistent_terminal': { cwd: string | null },
 	'run_persistent_command': { command: string; persistentTerminalId: string },
+	'read_terminal': { persistentTerminalId: string },
 	'kill_persistent_terminal': { persistentTerminalId: string },
 	// --- new tools ---
 	'send_command_input': { persistentTerminalId: string; input: string },
@@ -92,6 +93,7 @@ export type BuiltinToolResultType = {
 	'run_command': { result: string; resolveReason: TerminalResolveReason; },
 	'run_persistent_command': { result: string; resolveReason: TerminalResolveReason; },
 	'open_persistent_terminal': { persistentTerminalId: string },
+	'read_terminal': { output: string },
 	'kill_persistent_terminal': {},
 	// --- new tools ---
 	'send_command_input': { result: string },

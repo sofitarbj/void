@@ -10,6 +10,7 @@ import { useAccessor, useChatThreadsState, useChatThreadsStreamState, useSetting
 import { useLocalVoiceModel, useLocalVoiceRecorder } from '../util/localVoiceModel.js';
 import { localVoiceModelService } from '../../../localVoiceModelService.js';
 import { ImageUploadButton, ImagePreviewStrip, useImageAttachments, MAX_TEXT_FILE_SIZE } from './ImageUpload.js';
+import { TaskProgress } from './TaskProgress.js';
 import { ScrollType } from '../../../../../../../editor/common/editorCommon.js';
 
 import { ChatMarkdownRender, ChatMessageLocation, getApplyBoxId } from '../markdown/ChatMarkdownRender.js';
@@ -710,13 +711,29 @@ const ScrollToBottomContainer = ({ children, className, style, scrollContainerRe
 	}, []);
 
 	return (
-		<div
-			ref={divRef}
-			onScroll={onScroll}
-			className={className}
-			style={style}
-		>
-			{children}
+		<div className="relative flex-1 min-h-0 w-full h-full">
+			<div
+				ref={divRef}
+				onScroll={onScroll}
+				className={className}
+				style={{
+					...style,
+					maskImage: 'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 12px), transparent 100%)',
+					WebkitMaskImage: 'linear-gradient(to bottom, transparent 0px, black 12px, black calc(100% - 12px), transparent 100%)',
+				}}
+			>
+				{children}
+			</div>
+			{!isAtBottom && (
+				<button
+					type="button"
+					onClick={() => scrollToBottom(divRef)}
+					title="Scroll to bottom"
+					className="absolute bottom-3 right-4 z-10 w-7 h-7 rounded-full bg-surface-elevated/95 border border-border-hairline shadow-md flex items-center justify-center text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors cursor-pointer"
+				>
+					<span className="text-xs font-mono leading-none">↓</span>
+				</button>
+			)}
 		</div>
 	);
 };
@@ -1338,27 +1355,25 @@ const UserMessageComponent = ({ chatMessage, messageIdx, isCheckpointGhost, curr
 	}
 
 	const EditSymbol = mode === 'display' ? Pencil : X
-
+	const [isExpanded, setIsExpanded] = useState(false)
+	const displayLines = (chatMessage.displayContent || '').split('\n')
+	const isLongPrompt = displayLines.length > 6 || (chatMessage.displayContent?.length ?? 0) > 420
 
 	let chatbubbleContents: React.ReactNode
 	if (mode === 'display') {
 		chatbubbleContents = <>
-			<div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-border-hairline/60">
-				<div className="flex items-center gap-2">
-					<div className="w-5 h-5 rounded-full bg-primary/20 flex items-center justify-center text-primary font-bold text-[10px] select-none">
-						U
-					</div>
-					<span className="font-sans text-xs text-text-primary font-medium">
-						User
-					</span>
-				</div>
-				<span className="font-mono text-[10px] text-text-muted">
-					Prompt
-				</span>
-			</div>
-			<div className="text-sm font-sans text-text-primary leading-relaxed whitespace-pre-wrap select-text">
+			<div className={`text-sm font-sans text-text-primary leading-relaxed whitespace-pre-wrap select-text ${!isExpanded && isLongPrompt ? 'line-clamp-6' : ''}`}>
 				{chatMessage.displayContent}
 			</div>
+			{isLongPrompt && (
+				<button
+					type="button"
+					onClick={(e) => { e.stopPropagation(); setIsExpanded(v => !v) }}
+					className="self-start mt-1 text-[11px] font-mono text-primary/90 hover:text-primary cursor-pointer"
+				>
+					{isExpanded ? 'Réduire' : 'Voir tout'}
+				</button>
+			)}
 			{chatMessage.selections && chatMessage.selections.length > 0 && (
 				<div className="mt-2 pt-1 border-t border-border-hairline/40">
 					<SelectedFiles type='past' messageIdx={messageIdx} selections={chatMessage.selections} />
@@ -1449,7 +1464,7 @@ const UserMessageComponent = ({ chatMessage, messageIdx, isCheckpointGhost, curr
 	return <div
 		// align chatbubble according to role
 		className={`
-        relative ml-auto w-full max-w-full
+        relative ml-auto ${mode === 'edit' ? 'w-full max-w-full' : 'max-w-[88%]'}
         ${mode === 'edit' ? '' : 'whitespace-pre-wrap'}
         ${isCheckpointGhost && !isMsgAfterCheckpoint ? 'opacity-50 pointer-events-none' : ''}
     `}
@@ -1459,9 +1474,9 @@ const UserMessageComponent = ({ chatMessage, messageIdx, isCheckpointGhost, curr
 		<div
 			// style chatbubble according to role
 			className={`
-            text-left rounded-sm w-full
+            text-left rounded-md ${mode === 'edit' ? 'w-full' : ''}
             ${mode === 'edit' ? ''
-					: 'p-3 flex flex-col bg-surface-elevated border border-border-hairline text-text-primary shadow-sm hover:border-border-subtle transition-all duration-150 cursor-pointer'
+					: 'px-3 py-2 flex flex-col bg-surface-elevated border border-border-hairline text-text-primary shadow-sm hover:border-border-subtle transition-all duration-150 cursor-pointer'
 				}
         `}
 			onClick={() => { if (mode === 'display') { onOpenEdit() } }}
@@ -1615,10 +1630,22 @@ max-w-none
 		{children}
 	</div>
 }
+const formatRelativeTime = (ts?: number): string => {
+	if (!ts) return ''
+	const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000))
+	if (diffSec < 60) return 'just now'
+	const diffMin = Math.floor(diffSec / 60)
+	if (diffMin < 60) return `${diffMin}m ago`
+	const diffHr = Math.floor(diffMin / 60)
+	if (diffHr < 24) return `${diffHr}h ago`
+	return `${Math.floor(diffHr / 24)}d ago`
+}
+
 const AssistantMessageComponent = ({ chatMessage, isCheckpointGhost, isCommitted, messageIdx }: { chatMessage: ChatMessage & { role: 'assistant' }, isCheckpointGhost: boolean, messageIdx: number, isCommitted: boolean }) => {
 
 	const accessor = useAccessor()
 	const chatThreadsService = accessor.get('IChatThreadService')
+	const [copied, setCopied] = useState(false)
 
 	const reasoningStr = chatMessage.reasoning?.trim() || null
 	const hasReasoning = !!reasoningStr
@@ -1634,11 +1661,13 @@ const AssistantMessageComponent = ({ chatMessage, isCheckpointGhost, isCommitted
 	const isEmpty = !chatMessage.displayContent && !chatMessage.reasoning
 	if (isEmpty) return null
 
+	const relTime = isCommitted ? formatRelativeTime(chatMessage.createdAt) : ''
+
 	return <>
 		{/* reasoning token */}
 		{hasReasoning &&
 			<div className={`${isCheckpointGhost ? 'opacity-50' : ''}`}>
-				<ReasoningWrapper isDoneReasoning={isDoneReasoning} isStreaming={!isCommitted}>
+				<ReasoningWrapper isDoneReasoning={isDoneReasoning} isStreaming={!isCommitted} persistedSeconds={chatMessage.reasoningDurationSec}>
 					<SmallProseWrapper>
 						<ChatMarkdownRender
 							string={reasoningStr}
@@ -1653,7 +1682,7 @@ const AssistantMessageComponent = ({ chatMessage, isCheckpointGhost, isCommitted
 
 		{/* assistant message */}
 		{chatMessage.displayContent &&
-			<div className={`py-0.5 ${isCheckpointGhost ? 'opacity-50' : ''}`}>
+			<div className={`py-0.5 group/assistant ${isCheckpointGhost ? 'opacity-50' : ''}`}>
 				<div className="py-0.5 text-text-primary leading-relaxed">
 					<ProseWrapper>
 						<ChatMarkdownRender
@@ -1664,23 +1693,39 @@ const AssistantMessageComponent = ({ chatMessage, isCheckpointGhost, isCommitted
 						/>
 					</ProseWrapper>
 				</div>
+				{isCommitted && (
+					<div className="flex items-center gap-2 mt-1 text-[10px] font-mono text-text-muted opacity-60 group-hover/assistant:opacity-100 transition-opacity select-none">
+						<button
+							type="button"
+							onClick={() => {
+								void navigator.clipboard?.writeText(chatMessage.displayContent || '')
+								setCopied(true)
+								setTimeout(() => setCopied(false), 1500)
+							}}
+							className="hover:text-text-primary cursor-pointer"
+							title="Copy response"
+						>
+							{copied ? 'Copied' : 'Copy'}
+						</button>
+						{relTime && <span>· {relTime}</span>}
+					</div>
+				)}
 			</div>
 		}
 	</>
 
 }
 
-const ReasoningWrapper = ({ isDoneReasoning, isStreaming, children }: { isDoneReasoning: boolean, isStreaming: boolean, children: React.ReactNode }) => {
+const ReasoningWrapper = ({ isDoneReasoning, isStreaming, persistedSeconds, children }: { isDoneReasoning: boolean, isStreaming: boolean, persistedSeconds?: number, children: React.ReactNode }) => {
 	const isDone = isDoneReasoning || !isStreaming
 	const isWriting = !isDone
-	const [isOpen, setIsOpen] = useState(isWriting)
-	const [seconds, setSeconds] = useState(1)
+	const [isOpen, setIsOpen] = useState(false)
+	const [seconds, setSeconds] = useState(persistedSeconds ?? 1)
 	const startTimeRef = useRef<number | null>(null)
-	const finalSecondsRef = useRef<number>(2)
+	const finalSecondsRef = useRef<number>(persistedSeconds ?? 1)
 
 	useEffect(() => {
 		if (isWriting) {
-			setIsOpen(true)
 			if (!startTimeRef.current) {
 				startTimeRef.current = Date.now()
 			}
@@ -1692,13 +1737,10 @@ const ReasoningWrapper = ({ isDoneReasoning, isStreaming, children }: { isDoneRe
 				}
 			}, 1000)
 			return () => clearInterval(interval)
-		} else {
-			// Finished reasoning: auto-collapse
-			setIsOpen(false)
 		}
 	}, [isWriting])
 
-	const displaySeconds = isWriting ? seconds : finalSecondsRef.current
+	const displaySeconds = isWriting ? seconds : (persistedSeconds ?? finalSecondsRef.current)
 
 	return (
 		<div className="my-0.5 rounded-sm overflow-hidden transition-all duration-200">
@@ -1770,6 +1812,7 @@ const titleOfBuiltinToolName = {
 	'search_web': { done: 'Searched web', proposed: 'Search web', running: loadingTitleWrapper('Searching web') },
 	'read_url_content': { done: 'Read URL', proposed: 'Read URL', running: loadingTitleWrapper('Reading URL') },
 	'create_system_doc': { done: 'Created document', proposed: 'Create document', running: loadingTitleWrapper('Creating document') },
+	'read_terminal': { done: 'Read terminal', proposed: 'Read terminal', running: loadingTitleWrapper('Reading terminal') },
 } as const satisfies Record<BuiltinToolName, { done: any, proposed: any, running: any }>
 
 
@@ -1943,6 +1986,10 @@ const toolNameToDesc = (toolName: BuiltinToolName, _toolParams: BuiltinToolCallP
 		'create_system_doc': () => {
 			const toolParams = _toolParams as BuiltinToolCallParams['create_system_doc']
 			return { desc1: `${toolParams?.type ?? 'doc'}: ${toolParams?.title?.slice(0, 40) || ''}` }
+		},
+		'read_terminal': () => {
+			const toolParams = _toolParams as BuiltinToolCallParams['read_terminal']
+			return { desc1: toolParams?.persistentTerminalId ? persistentTerminalNameOfId(toolParams.persistentTerminalId) : 'terminal' }
 		},
 	}
 
@@ -2185,54 +2232,7 @@ const CommandTool = ({ toolMessage, type, threadId }: { threadId: string } & ({
 	const componentParams: ToolHeaderParams = { title, desc1, desc1Info: undefined, isError, icon, isRejected, }
 
 
-	useEffect(() => {
-		if (streamState?.isRunning !== 'tool') return
-		if (type !== 'run_command' || toolMessage.type !== 'running_now') return;
-
-		let cancelled = false;
-		let cleanup: (() => void) | undefined;
-
-		const attachTerminal = async () => {
-			// wait for the interruptor so we know it's running
-			await streamState?.interrupt;
-			if (cancelled) return;
-
-			const container = divRef.current;
-			if (!container) return;
-
-			const terminal = terminalToolsService.getTemporaryTerminal(toolMessage.params.terminalId);
-			if (!terminal) return;
-
-			try {
-				terminal.attachToElement(container);
-				terminal.setVisible(true);
-			} catch {
-			}
-
-			// Listen for size changes of the container and keep the terminal layout in sync.
-			const resizeObserver = new ResizeObserver((entries) => {
-				const height = entries[0].borderBoxSize[0].blockSize;
-				const width = entries[0].borderBoxSize[0].inlineSize;
-				if (typeof terminal.layout === 'function') {
-					terminal.layout({ width, height });
-				}
-			});
-
-			resizeObserver.observe(container);
-			cleanup = () => { terminal.detachFromElement(); resizeObserver.disconnect(); };
-			if (cancelled) {
-				cleanup();
-				cleanup = undefined;
-			}
-		};
-
-		void attachTerminal();
-
-		return () => {
-			cancelled = true;
-			cleanup?.();
-		};
-	}, [terminalToolsService, toolMessage, toolMessage.type, type, streamState?.isRunning, streamState?.interrupt]);
+	// Headless run_command does not need an xterm DOM attachment; only persistent terminals use VS Code xterm.
 
 	if (toolMessage.type === 'success') {
 		const { result } = toolMessage
@@ -2777,6 +2777,27 @@ const builtinToolNameToComponent: { [T in BuiltinToolName]: { resultWrapper: Res
 	'run_persistent_command': {
 		resultWrapper: (params) => {
 			return <CommandTool {...params} type='run_persistent_command' />
+		}
+	},
+	'read_terminal': {
+		resultWrapper: ({ toolMessage }) => {
+			const accessor = useAccessor()
+			const { desc1, desc1Info } = toolNameToDesc(toolMessage.name, toolMessage.params, accessor)
+			const title = getTitle(toolMessage)
+			const isError = toolMessage.type === 'tool_error'
+			const isRejected = toolMessage.type === 'rejected'
+			const componentParams: ToolHeaderParams = { title, desc1, desc1Info, isError, icon: <Terminal size={12} className="text-primary shrink-0" />, isRejected }
+			if (toolMessage.type === 'success') {
+				const out = (toolMessage.result as any)?.output ?? ''
+				componentParams.children = (
+					<ToolChildrenWrapper>
+						<SmallProseWrapper>
+							<ChatMarkdownRender string={`\`\`\`\n${out.slice(0, 4000)}\n\`\`\``} chatMessageLocation={undefined} isApplyEnabled={false} isLinkDetectionEnabled={false} />
+						</SmallProseWrapper>
+					</ToolChildrenWrapper>
+				)
+			}
+			return <ToolHeaderWrapper {...componentParams} />
 		}
 	},
 	'open_persistent_terminal': {
@@ -3545,13 +3566,13 @@ const DiffStatsIndicator = ({ code, type }: { code: string, type: 'diff' | 'rewr
 			const lines = code.split('\n').length
 			return { added: lines, removed: 0 }
 		}
-		// For diff (search/replace blocks), count added/removed
+		// For diff (search/replace blocks), count added/removed (supports both ORIGINAL/UPDATED and SEARCH/REPLACE markers)
 		let added = 0, removed = 0
-		const blocks = code.split(/<<<<<<< SEARCH/g)
+		const blocks = code.split(/<<<<<<< (?:ORIGINAL|SEARCH)/g)
 		for (const block of blocks) {
 			const parts = block.split(/=======/)
 			if (parts.length >= 2) {
-				const replaceSection = parts[1]?.split(/>>>>>>> REPLACE/)?.[0] || ''
+				const replaceSection = parts[1]?.split(/>>>>>>> (?:UPDATED|REPLACE)/)?.[0] || ''
 				const searchLines = (parts[0]?.trim().split('\n') || []).filter(l => l.length > 0).length
 				const replaceLines = (replaceSection.trim().split('\n') || []).filter(l => l.length > 0).length
 				added += replaceLines
@@ -3822,21 +3843,49 @@ export const SidebarChat = () => {
 		/> : null
 
 
-	// the tool currently being generated
+	// the tool currently being generated (all tools, with live elapsed indicator)
 	const generatingTool = toolIsGenerating ?
 		toolCallSoFar.name === 'edit_file' || toolCallSoFar.name === 'rewrite_file' ? <EditToolSoFar
 			key={'curr-streaming-tool'}
 			toolCallSoFar={toolCallSoFar}
 		/>
-			: null
+			: <div key={'curr-streaming-tool'} className="flex items-center gap-2 py-1 px-2 my-0.5 rounded-sm bg-surface-elevated/60 border border-border-hairline/60 text-xs font-mono text-agent-cyan select-none">
+				<span className="w-1.5 h-1.5 rounded-full bg-agent-cyan animate-pulse" />
+				<span>Preparing {toolCallSoFar.name}...</span>
+				<IconLoading className="w-3 text-agent-cyan" />
+			</div>
 		: null
+
+	// Extract latest todo_list items from the active thread to pin TaskProgress above input
+	const latestTodos = useMemo(() => {
+		for (let i = previousMessages.length - 1; i >= 0; i--) {
+			const m = previousMessages[i]
+			if (m.role === 'tool' && m.name === 'todo_list' && (m.type === 'success' || m.type === 'running_now')) {
+				const items = (m.params as any)?.todos ?? (m.result as any)?.todos
+				if (Array.isArray(items) && items.length > 0) return items
+			}
+		}
+		return []
+	}, [previousMessages])
+
+	// Persistent file summary card for files created/edited in the current thread
+	const changedFileUris = useMemo(() => {
+		const seen = new Map<string, URI>()
+		for (const m of previousMessages) {
+			if (m.role === 'tool' && m.type === 'success' && (m.name === 'edit_file' || m.name === 'rewrite_file' || m.name === 'write_to_file' || m.name === 'create_file_or_folder')) {
+				const u = (m.params as any)?.uri as URI | undefined
+				if (u?.fsPath) seen.set(u.fsPath, u)
+			}
+		}
+		return Array.from(seen.values())
+	}, [previousMessages])
 
 	const messagesHTML = <ScrollToBottomContainer
 		key={'messages' + chatThreadsState.currentThreadId} // force rerender on all children if id changes
 		scrollContainerRef={scrollContainerRef}
 		className={`
 			flex flex-col
-			px-3 py-2 space-y-1.5
+			px-4 py-2 space-y-1.5
 			w-full h-full
 			overflow-x-hidden
 			overflow-y-auto
@@ -3849,6 +3898,26 @@ export const SidebarChat = () => {
 
 		{/* Generating tool */}
 		{generatingTool}
+
+		{/* Persistent summary card for modified files */}
+		{!isRunning && changedFileUris.length > 0 && (
+			<div className="my-1.5 px-2.5 py-1.5 rounded border border-border-hairline bg-surface-elevated/50 text-[11px] font-mono">
+				<div className="text-text-secondary mb-1">{changedFileUris.length} file{changedFileUris.length > 1 ? 's' : ''} changed</div>
+				<div className="flex flex-wrap gap-1.5">
+					{changedFileUris.slice(0, 8).map(u => (
+						<button
+							key={u.fsPath}
+							type="button"
+							onClick={() => voidOpenFileFn(u, accessor)}
+							className="px-1.5 py-0.5 rounded bg-surface-hover/60 hover:bg-surface-hover text-primary hover:underline cursor-pointer truncate max-w-[200px]"
+							title={u.fsPath}
+						>
+							{getBasename(u.fsPath)}
+						</button>
+					))}
+				</div>
+			</div>
+		)}
 
 		{/* Discrete activity indicator */}
 		{isRunning ? (
@@ -4032,6 +4101,7 @@ export const SidebarChat = () => {
 
 
 	const threadPageInput = <div key={'input' + chatThreadsState.currentThreadId}>
+		{latestTodos.length > 0 && <TaskProgress todos={latestTodos} />}
 		<CommandBarInChat />
 		<div className='px-2 pb-2'>
 			{inputChatArea}
@@ -4087,6 +4157,11 @@ export const SidebarChat = () => {
 		ref={sidebarRef}
 		className='w-full h-full flex flex-col overflow-hidden'
 	>
+		{currentThread?.title && (
+			<div className='px-4 py-1.5 border-b border-border-hairline/60 text-xs font-medium text-text-secondary truncate select-none shrink-0'>
+				{currentThread.title}
+			</div>
+		)}
 		<ErrorBoundary>
 			{messagesHTML}
 		</ErrorBoundary>

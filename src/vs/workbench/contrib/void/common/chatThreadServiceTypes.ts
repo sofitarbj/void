@@ -65,6 +65,8 @@ export type ChatMessage =
 		reasoning: string; // reasoning from the LLM, used for step-by-step thinking
 
 		anthropicReasoning: AnthropicReasoning[] | null; // anthropic reasoning
+		reasoningDurationSec?: number;
+		createdAt?: number;
 	}
 	| ToolMessage<ToolName>
 	| DecorativeCanceledTool

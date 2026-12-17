@@ -174,8 +174,10 @@ const computeAndStringifyDirectoryTree = async (
 	// Increment file count
 	fileCount.count++;
 
-	// Add the root node first (without tree characters)
-	const nodeLine = `${eItem.name}${eItem.isDirectory ? '/' : ''}${eItem.isSymbolicLink ? ' (symbolic link)' : ''}\n`;
+	// At depth 0, callers already print "Directory of <fullPath>:", so render "./" instead of duplicating the root folder name
+	const nodeLine = currentDepth === 0 && eItem.isDirectory
+		? `./${eItem.isSymbolicLink ? ' (symbolic link)' : ''}\n`
+		: `${eItem.name}${eItem.isDirectory ? '/' : ''}${eItem.isSymbolicLink ? ' (symbolic link)' : ''}\n`;
 
 	if (nodeLine.length > MAX_CHARS) {
 		return { content: '', wasCutOff: true };
