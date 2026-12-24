@@ -373,8 +373,15 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 			currentThreadId: null as unknown as string, // gets set in startNewThread()
 		}
 
-		// always be in a thread
-		this.openNewThread()
+		// Resume most recent non-empty conversation automatically; otherwise open a new thread
+		const nonEmptyIds = Object.keys(allThreads)
+			.filter(id => (allThreads[id]?.messages.length ?? 0) > 0)
+			.sort((a, b) => (allThreads[b]?.lastModified ?? 0) > (allThreads[a]?.lastModified ?? 0) ? 1 : -1)
+		if (nonEmptyIds.length > 0) {
+			this.switchToThread(nonEmptyIds[0])
+		} else {
+			this.openNewThread()
+		}
 
 
 		// keep track of user-modified files
@@ -440,17 +447,44 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 	}
 
 	private _readAllThreads(): ChatThreads | null {
-		const threadsStr = this._storageService.get(THREAD_STORAGE_KEY, StorageScope.WORKSPACE);
-		if (!threadsStr) {
-			return null
+		const appStr = this._storageService.get(THREAD_STORAGE_KEY, StorageScope.APPLICATION);
+		const wsStr = this._storageService.get(THREAD_STORAGE_KEY, StorageScope.WORKSPACE);
+		let appThreads: ChatThreads = {};
+		let wsThreads: ChatThreads = {};
+
+		if (appStr) {
+			try {
+				appThreads = this._convertThreadDataFromStorage(appStr);
+			} catch (e) {
+				console.error('Failed to read/parse application chat threads:', e);
+			}
 		}
-		try {
-			const threads = this._convertThreadDataFromStorage(threadsStr);
-			return threads
-		} catch (e) {
-			console.error('Failed to read/parse chat threads from storage, falling back to empty:', e);
+		if (wsStr) {
+			try {
+				wsThreads = this._convertThreadDataFromStorage(wsStr);
+			} catch (e) {
+				console.error('Failed to read/parse workspace chat threads:', e);
+			}
+		}
+
+		// Merge legacy workspace threads into global APPLICATION storage (zero data loss)
+		let mergedCount = 0;
+		const merged: ChatThreads = { ...appThreads };
+		for (const id in wsThreads) {
+			const wsThread = wsThreads[id];
+			if (!wsThread) continue;
+			if (!merged[id] || (wsThread.lastModified ?? 0) > (merged[id]?.lastModified ?? 0)) {
+				merged[id] = wsThread;
+				mergedCount += 1;
+			}
+		}
+		if (Object.keys(merged).length === 0) {
 			return null;
 		}
+		if (mergedCount > 0) {
+			this._storeAllThreads(merged);
+		}
+		return merged;
 	}
 
 	private _storeAllThreads(threads: ChatThreads) {
@@ -462,8 +496,8 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 		this._storageService.store(
 			THREAD_STORAGE_KEY,
 			serializedThreads,
-			StorageScope.WORKSPACE,
-			StorageTarget.MACHINE
+			StorageScope.APPLICATION,
+			StorageTarget.USER
 		);
 	}
 

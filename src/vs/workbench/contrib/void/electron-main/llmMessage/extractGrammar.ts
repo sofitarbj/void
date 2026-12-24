@@ -14,22 +14,22 @@ import { ChatMode } from '../../common/voidSettingsTypes.js'
 // =============== reasoning ===============
 
 const EFFORT_THINK_CHAR_LIMITS: Record<string, number> = {
-	none: 12_000,
-	low: 20_000,
-	medium: 40_000,
-	high: 70_000,
-	xhigh: 100_000,
-	max: 100_000,
+	none: 80_000,
+	low: 80_000,
+	medium: 80_000,
+	high: 100_000,
+	xhigh: 120_000,
+	max: 120_000,
 }
 
 export const detectThinkLoop = (reasoning: string, maxCharsOrEffort?: number | string): string | null => {
 	if (!reasoning) return null
 	const maxChars = typeof maxCharsOrEffort === 'number'
 		? maxCharsOrEffort
-		: (EFFORT_THINK_CHAR_LIMITS[(maxCharsOrEffort ?? 'medium').toLowerCase()] ?? 40_000)
+		: (EFFORT_THINK_CHAR_LIMITS[(maxCharsOrEffort ?? 'medium').toLowerCase()] ?? 80_000)
 
 	if (reasoning.length > maxChars) {
-		return `Reasoning exceeded ${maxChars} characters and was stopped to prevent an infinite loop.`
+		return 'La réflexion du modèle a dépassé la limite de sécurité et a été interrompue.'
 	}
 
 	const chunks = reasoning.split(/(?:\r?\n)+|(?<=[.!?])\s+/)
@@ -39,7 +39,7 @@ export const detectThinkLoop = (reasoning: string, maxCharsOrEffort?: number | s
 		if (s.length <= 80) continue
 		const next = (counts.get(s) ?? 0) + 1
 		if (next >= 4) {
-			return 'Repetitive reasoning loop detected and stopped.'
+			return 'Une boucle répétitive a été détectée et interrompue automatiquement.'
 		}
 		counts.set(s, next)
 	}

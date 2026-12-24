@@ -80,29 +80,60 @@ export type ListParams_Internal<ModelResponse> = ModelListParams<ModelResponse>
 const invalidApiKeyMessage = (providerName: ProviderName) => `Invalid ${displayInfoOfProviderName(providerName).title} API key.`
 
 const formatOpenAIError = (error: unknown, providerName: ProviderName): string => {
-	const title = displayInfoOfProviderName(providerName).title
 	if (error instanceof OpenAI.APIError) {
-		if (error.status === 401) return invalidApiKeyMessage(providerName)
-		if (error.status === 429) {
-			const bodyErr = (error as any)?.error?.error ?? (error as any)?.error ?? {}
-			if (bodyErr?.code === 'quota_exceeded') {
-				const winLabel = bodyErr.window === 'long' ? 'hebdomadaire (7j)' : 'courte (5h)'
-				const resetInfo = bodyErr.reset_at ? ` Recharge prévue : ${bodyErr.reset_at}.` : ''
-				const fallbackModels: string[] = Array.isArray(bodyErr.fallback_models) ? bodyErr.fallback_models : []
-				const fallbackInfo = fallbackModels.length > 0 ? ` Modèle de secours suggéré : ${fallbackModels.join(', ')}.` : ''
-				return `[QUOTA_EXCEEDED] Limite ${winLabel} atteinte.${bodyErr.message ? ` ${bodyErr.message}` : ''}${resetInfo}${fallbackInfo}`
-			}
-			return `${title}: Rate limit or quota exceeded (HTTP 429). Please wait a moment and try again.`
+		const bodyErr = (error as any)?.error?.error ?? (error as any)?.error ?? {}
+		const reqId = typeof bodyErr?.request_id === 'string' && bodyErr.request_id ? ` (Réf. : ${bodyErr.request_id})` : ''
+		const code = typeof bodyErr?.code === 'string' ? bodyErr.code : ''
+
+		if (code === 'quota_exceeded') {
+			const winLabel = bodyErr.window === 'long' ? 'hebdomadaire (7j)' : 'courte (5h)'
+			const resetInfo = bodyErr.reset_at ? ` Recharge prévue : ${bodyErr.reset_at}.` : ''
+			const fallbackModels: string[] = Array.isArray(bodyErr.fallback_models) ? bodyErr.fallback_models : []
+			const fallbackInfo = fallbackModels.length > 0 ? ` Modèle alternatif disponible : ${fallbackModels.join(', ')}.` : ''
+			return `[QUOTA_EXCEEDED] Limite ${winLabel} atteinte.${resetInfo}${fallbackInfo}`
 		}
+		if (code === 'service_busy') {
+			return `Le service est momentanément très sollicité. Réessayez dans quelques instants.${reqId}`
+		}
+		if (code === 'model_unavailable') {
+			return `Ce modèle est temporairement indisponible. Vous pouvez réessayer ou basculer sur un autre modèle.${reqId}`
+		}
+		if (code === 'request_too_large') {
+			return `La conversation est devenue trop volumineuse pour ce modèle. Démarrez un nouveau fil ou réduisez le contexte.${reqId}`
+		}
+		if (code === 'internal_error') {
+			return `Une erreur interne est survenue. Veuillez réessayer.${reqId}`
+		}
+
+		// Sanitized fallback when using managed Codeen Gateway (never leak raw upstream details)
+		if (providerName === 'codeen') {
+			if (error.status === 401 || error.status === 402 || error.status === 403 || error.status === 429) {
+				return `Le service est momentanément très sollicité. Réessayez dans quelques instants.${reqId}`
+			}
+			if (error.status === 400 || error.status === 413) {
+				return `La requête n'a pas pu être traitée (contexte trop volumineux ou format non supporté).${reqId}`
+			}
+			if (error.status >= 500) {
+				return `Ce modèle est temporairement indisponible. Veuillez réessayer dans quelques secondes.${reqId}`
+			}
+			return `Une erreur interne est survenue. Veuillez réessayer.${reqId}`
+		}
+
+		const title = displayInfoOfProviderName(providerName).title
+		if (error.status === 401) return invalidApiKeyMessage(providerName)
+		if (error.status === 429) return `${title}: Limite de requêtes atteinte. Réessayez dans un instant.`
 		if (error.status === 502 || error.status === 503 || error.status === 504) {
-			return `${title}: Server temporarily unavailable (HTTP ${error.status}). The model may be cold-starting; please retry in a few seconds.`
+			return `${title}: Service temporairement indisponible. Réessayez dans quelques secondes.`
 		}
 	}
 	if (error instanceof OpenAI.APIConnectionTimeoutError) {
-		return `${title}: Request timed out. The server took too long to respond.`
+		return 'Le serveur a mis trop de temps à répondre. Veuillez réessayer.'
 	}
 	if (error instanceof OpenAI.APIConnectionError) {
-		return `${title}: Connection error. Could not reach the API endpoint.`
+		return 'Impossible de joindre le service Codeen. Vérifiez votre connexion Internet.'
+	}
+	if (providerName === 'codeen') {
+		return 'Une erreur inattendue est survenue. Veuillez réessayer.'
 	}
 	return error + ''
 }
@@ -497,9 +528,7 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 			}
 			if (thinkLoopNotice) {
 				if (!fullTextSoFar && !toolCallsByIndex.size) {
-					const tailExcerpt = (fullReasoningSoFar || '').slice(-1200).trim()
-					const excerptBlock = tailExcerpt ? `\n[THINK_EXCERPT]${tailExcerpt}[/THINK_EXCERPT]` : ''
-					onError({ message: `[THINK_LIMIT] ${thinkLoopNotice} Tip: switch to incremental file-by-file creation or retry.${excerptBlock}`, fullError: null })
+					onError({ message: `[THINK_LIMIT] ${thinkLoopNotice} Essayez de découper la tâche en étapes plus petites ou de relancer.`, fullError: null })
 					return
 				}
 				const finalText = fullTextSoFar
@@ -516,10 +545,10 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 
 			if (!fullTextSoFar && !fullReasoningSoFar && sortedToolEntries.length === 0) {
 				if (finishReason === 'content_filter') {
-					onError({ message: 'Void: Response was blocked by the model content filter.', fullError: null })
+					onError({ message: 'La réponse a été filtrée par le système de sécurité du modèle.', fullError: null })
 				}
 				else {
-					onError({ message: 'Void: Response from model was empty.', fullError: null })
+					onError({ message: 'Le modèle a renvoyé une réponse vide. Veuillez réessayer.', fullError: null })
 				}
 			}
 			else if (sortedToolEntries.length > 0) {
@@ -527,8 +556,7 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 				for (const entry of sortedToolEntries) {
 					const tc = rawToolCallObjOfParamsStr(entry.name, entry.args, entry.id || generateUuid())
 					if (!tc) {
-						const truncNote = finishReason === 'length' ? ' (response was truncated by max output length)' : ''
-						onError({ message: `Invalid or truncated JSON arguments for tool "${entry.name}"${truncNote}.`, fullError: null })
+						onError({ message: 'La génération de l’action a été interrompue avant sa fin. Veuillez réessayer.', fullError: null })
 						return
 					}
 					parsedToolCalls.push(tc)

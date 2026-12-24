@@ -57,6 +57,7 @@ export const PastThreadsList = ({
 		const thread = allThreads[id];
 		if (!thread) return false;
 		const query = searchQuery.toLowerCase();
+		if (typeof thread.title === 'string' && thread.title.toLowerCase().includes(query)) return true;
 		return thread.messages.some(m =>
 			(typeof m.displayContent === 'string' && m.displayContent.toLowerCase().includes(query)) ||
 			(typeof m.content === 'string' && m.content.toLowerCase().includes(query))
@@ -71,7 +72,7 @@ export const PastThreadsList = ({
 					<div className="flex items-center justify-between px-1 py-1 text-text-secondary">
 						<div className="flex items-center gap-2">
 							<span className="font-mono text-[10.5px] uppercase tracking-wider text-text-muted font-semibold">
-								Chats &amp; Threads
+								Historique
 							</span>
 							<span className="bg-surface-elevated text-text-primary font-mono text-[10px] px-1.5 py-0.2 rounded-sm border border-border-hairline">
 								{sortedThreadIds.length}
@@ -81,9 +82,9 @@ export const PastThreadsList = ({
 							type="button"
 							onClick={() => chatThreadsService.openNewThread()}
 							className="bg-primary text-surface-base font-semibold text-[11px] px-2.5 py-1 rounded-sm flex items-center gap-1 hover:brightness-110 active:scale-95 transition-all shadow-sm cursor-pointer"
-							title="Start new thread"
+							title="Nouvelle discussion"
 						>
-							<span>+ New</span>
+							<span>+ Nouveau</span>
 						</button>
 					</div>
 
@@ -94,7 +95,7 @@ export const PastThreadsList = ({
 								type="text"
 								value={searchQuery}
 								onChange={(e) => setSearchQuery(e.target.value)}
-								placeholder="Filter conversations..."
+								placeholder="Rechercher une discussion..."
 								className="w-full bg-surface-elevated text-text-primary placeholder:text-text-muted text-xs px-2.5 py-1.5 rounded-sm border border-border-hairline focus:outline-none focus:border-primary/50 transition-colors"
 							/>
 							{searchQuery && (
@@ -115,7 +116,7 @@ export const PastThreadsList = ({
 			<div className="flex flex-col gap-1">
 				{filteredThreadIds.length === 0 ? (
 					<div className="p-3 text-center text-xs text-text-muted">
-						{searchQuery ? 'No conversations match your filter.' : 'No conversations yet.'}
+						{searchQuery ? 'Aucune discussion ne correspond à votre recherche.' : 'Aucune discussion pour le moment.'}
 					</div>
 				) : (
 					filteredThreadIds.map((threadId, i) => {
@@ -155,9 +156,9 @@ const formatDate = (date: Date) => {
 	yesterday.setDate(yesterday.getDate() - 1);
 
 	if (date >= today) {
-		return 'Today';
+		return "Aujourd'hui";
 	} else if (date >= yesterday) {
-		return 'Yesterday';
+		return 'Hier';
 	} else {
 		return `${date.toLocaleString('default', { month: 'short' })} ${date.getDate()}`;
 	}

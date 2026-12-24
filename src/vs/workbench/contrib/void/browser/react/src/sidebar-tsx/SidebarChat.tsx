@@ -1175,6 +1175,11 @@ const EditTool = ({ toolMessage, threadId, messageIdx, content }: Parameters<Res
 	const componentParams: ToolHeaderParams = { title, desc1, desc1OnClick, desc1Info, isError, icon, isRejected, }
 
 	// Detect agentic planning files
+	const getAgenticFilename = (fsPath: string): string | null => {
+		const base = fsPath.split(/[\\/]/).pop()?.toLowerCase() ?? ''
+		if (base === 'implementation_plan.md' || base === 'walkthrough.md' || base === 'task.md') return base
+		return null
+	}
 	const agenticFilename = params?.uri?.fsPath ? getAgenticFilename(params.uri.fsPath) : null
 	if (agenticFilename) {
 		const verb = toolMessage.type === 'running_now' ? 'writing'
