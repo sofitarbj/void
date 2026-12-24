@@ -485,7 +485,7 @@ export type ExecutionMode = 'restricted' | 'free'
 
 export const CODEEN_MANAGED_ONLY_MODE = true
 
-export type ThinkingEffort = 'low' | 'medium' | 'high' | 'xhigh'
+export type ThinkingEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
 export type CodeenDynamicModelMeta = {
 	id: string;

@@ -1221,23 +1221,12 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 						this._addUserCheckpoint({ threadId })
 						return
 					}
-					// Auto-retry once on [THINK_LIMIT] preserving a concise excerpt of decisions made
+					// Auto-retry once on [THINK_LIMIT] without secretly altering the user's chosen reasoningEffort
 					if (errMsg.includes('[THINK_LIMIT]') && thinkRetryCount < 1) {
 						thinkRetryCount += 1
-						const excerptMatch = errMsg.match(/\[THINK_EXCERPT\]([\s\S]*?)\[\/THINK_EXCERPT\]/)
-						const excerpt = excerptMatch?.[1]?.trim()
-						const nudge = excerpt
-							? `Your reasoning reached the limit before calling a tool. Based on your own decisions below, do NOT re-plan—immediately call todo_list or your first tool now:\n\n${excerpt}`
-							: 'Your reasoning was cut off before calling a tool. Keep thinking under 300 words and immediately call todo_list or create the first file now.'
-						// Step down reasoning effort by one notch on compatible non-Anthropic providers
-						if (modelSelection && modelSelection.providerName !== 'anthropic' && modelSelectionOptions?.reasoningEffort) {
-							const stepDown: Record<string, string> = { xhigh: 'high', high: 'medium', medium: 'low', low: 'low' }
-							const nextEffort = stepDown[modelSelectionOptions.reasoningEffort.toLowerCase()] ?? 'low'
-							modelSelectionOptions = { ...modelSelectionOptions, reasoningEffort: nextEffort }
-						}
 						this._addMessageToThread(threadId, {
 							role: 'user',
-							content: nudge,
+							content: 'Your previous reasoning hit the emergency loop limit before calling a tool. Do NOT pre-design full files or sprites in <think>—immediately call todo_list or create the first file now.',
 							displayContent: '',
 							selections: null,
 							state: defaultMessageState,

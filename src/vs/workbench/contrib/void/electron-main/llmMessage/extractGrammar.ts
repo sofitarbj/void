@@ -14,28 +14,22 @@ import { ChatMode } from '../../common/voidSettingsTypes.js'
 // =============== reasoning ===============
 
 const EFFORT_THINK_CHAR_LIMITS: Record<string, number> = {
-	low: 10_000,
-	medium: 28_000,
-	high: 55_000,
+	none: 12_000,
+	low: 20_000,
+	medium: 40_000,
+	high: 70_000,
 	xhigh: 100_000,
+	max: 100_000,
 }
 
 export const detectThinkLoop = (reasoning: string, maxCharsOrEffort?: number | string): string | null => {
 	if (!reasoning) return null
 	const maxChars = typeof maxCharsOrEffort === 'number'
 		? maxCharsOrEffort
-		: (EFFORT_THINK_CHAR_LIMITS[(maxCharsOrEffort ?? 'medium').toLowerCase()] ?? 28_000)
+		: (EFFORT_THINK_CHAR_LIMITS[(maxCharsOrEffort ?? 'medium').toLowerCase()] ?? 40_000)
 
 	if (reasoning.length > maxChars) {
 		return `Reasoning exceeded ${maxChars} characters and was stopped to prevent an infinite loop.`
-	}
-
-	// Detect indecision/oscillation loops (e.g. repeated Wait / Actually / Let's try without calling a tool)
-	if (reasoning.length > 4_000) {
-		const indecisionMatches = reasoning.match(/\b(?:wait,|actually,|let's try|hmm,|on second thought)\b/gi)
-		if (indecisionMatches && indecisionMatches.length >= 10) {
-			return `Indecision loop detected (${indecisionMatches.length} self-corrections without acting) and stopped.`
-		}
 	}
 
 	const chunks = reasoning.split(/(?:\r?\n)+|(?<=[.!?])\s+/)

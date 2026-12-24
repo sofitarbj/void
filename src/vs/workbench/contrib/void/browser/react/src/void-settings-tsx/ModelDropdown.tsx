@@ -22,11 +22,15 @@ const optionsEqual = (m1: ModelOption[], m2: ModelOption[]) => {
 }
 
 const EFFORT_LABELS: Record<ThinkingEffort, string> = {
+	none: 'Off',
 	low: 'Low',
 	medium: 'Medium',
 	high: 'High',
 	xhigh: 'Extra High',
+	max: 'Max',
 }
+
+const VALID_EFFORTS = new Set<string>(['none', 'low', 'medium', 'high', 'xhigh', 'max'])
 
 const formatModelDisplayName = (modelName: string): string => {
 	const meta = getCodeenDynamicModelMeta(modelName)
@@ -58,7 +62,7 @@ const formatResetCountdown = (iso: string | undefined): string => {
 
 const QuotaBar = ({ label, pct, resetAt, isLimiting }: { label: string; pct: number; resetAt: string; isLimiting: boolean }) => {
 	const clamped = Math.max(0, Math.min(100, pct))
-	const barColor = clamped <= 15 ? 'bg-red-500' : clamped <= 35 ? 'bg-amber-400' : 'bg-void-fg-2'
+	const barFillColor = clamped <= 15 ? '#ef4444' : clamped <= 35 ? '#f59e0b' : 'var(--vscode-foreground, #e5e7eb)'
 	return (
 		<div className="space-y-1">
 			<div className="flex items-center justify-between text-[10px] text-void-fg-3">
@@ -66,7 +70,10 @@ const QuotaBar = ({ label, pct, resetAt, isLimiting }: { label: string; pct: num
 				<span>{clamped}% · {formatResetCountdown(resetAt)}</span>
 			</div>
 			<div className="h-1.5 w-full rounded-full bg-void-bg-3 overflow-hidden">
-				<div className={`h-full rounded-full transition-all duration-300 ${barColor}`} style={{ width: `${clamped}%` }} />
+				<div
+					className="h-full rounded-full transition-all duration-300"
+					style={{ width: `${clamped}%`, backgroundColor: barFillColor }}
+				/>
 			</div>
 		</div>
 	)
@@ -129,7 +136,7 @@ const ModelSelectBox = ({ options, featureName, className }: { options: ModelOpt
 
 	const [isOpen, setIsOpen] = useState(false)
 	const [isRefreshing, setIsRefreshing] = useState(false)
-	const [hoveredEffortModel, setHoveredEffortModel] = useState<string | null>(null)
+	const [expandedEffortModel, setExpandedEffortModel] = useState<string | null>(null)
 	const containerRef = useRef<HTMLDivElement>(null)
 
 	const selection = settingsState.modelSelectionOfFeature[featureName]
@@ -139,27 +146,28 @@ const ModelSelectBox = ({ options, featureName, className }: { options: ModelOpt
 		const caps = getModelCapabilities(opt.selection.providerName, opt.selection.modelName, settingsState.overridesOfModel)
 		const slider = caps.reasoningCapabilities ? caps.reasoningCapabilities.reasoningSlider : undefined
 		if (!slider || slider.type !== 'effort_slider') return null
-		const values = slider.values.filter((v): v is ThinkingEffort => v === 'low' || v === 'medium' || v === 'high' || v === 'xhigh')
+		const values = slider.values.filter((v): v is ThinkingEffort => VALID_EFFORTS.has(v))
 		if (values.length === 0) return null
 		const saved = settingsState.optionsOfModelSelection[featureName]?.[opt.selection.providerName]?.[opt.selection.modelName]?.reasoningEffort
-		const current = (saved && values.includes(saved as ThinkingEffort) ? saved : slider.default) as ThinkingEffort
+		const defaultVal = VALID_EFFORTS.has(slider.default) ? slider.default : values[0]
+		const current = (saved && values.includes(saved as ThinkingEffort) ? saved : defaultVal) as ThinkingEffort
 		return { values, current }
 	}, [featureName, settingsState.optionsOfModelSelection, settingsState.overridesOfModel])
 
 	const onChangeOption = useCallback((newOption: ModelOption) => {
 		voidSettingsService.setModelSelectionOfFeature(featureName, newOption.selection)
 		setIsOpen(false)
-		setHoveredEffortModel(null)
+		setExpandedEffortModel(null)
 	}, [voidSettingsService, featureName])
 
 	const onSelectEffort = useCallback((opt: ModelOption, effort: ThinkingEffort) => {
 		voidSettingsService.setModelSelectionOfFeature(featureName, opt.selection)
 		voidSettingsService.setOptionsOfModelSelection(featureName, opt.selection.providerName, opt.selection.modelName, {
-			reasoningEnabled: true,
+			reasoningEnabled: effort !== 'none',
 			reasoningEffort: effort,
 		})
 		setIsOpen(false)
-		setHoveredEffortModel(null)
+		setExpandedEffortModel(null)
 	}, [voidSettingsService, featureName])
 
 	const handleRefresh = useCallback(async (e: React.MouseEvent) => {
@@ -178,7 +186,7 @@ const ModelSelectBox = ({ options, featureName, className }: { options: ModelOpt
 		const onDocClick = (ev: MouseEvent) => {
 			if (containerRef.current && !containerRef.current.contains(ev.target as Node)) {
 				setIsOpen(false)
-				setHoveredEffortModel(null)
+				setExpandedEffortModel(null)
 			}
 		}
 		document.addEventListener('mousedown', onDocClick)
@@ -206,7 +214,7 @@ const ModelSelectBox = ({ options, featureName, className }: { options: ModelOpt
 			</button>
 
 			{isOpen && (
-				<div className="absolute bottom-full left-0 mb-1.5 z-50 min-w-[235px] max-w-[290px] rounded-md border border-void-border-2 bg-void-bg-2 shadow-xl overflow-visible">
+				<div className="absolute bottom-full left-0 mb-1.5 z-50 min-w-[250px] max-w-[300px] rounded-md border border-void-border-2 bg-void-bg-2 shadow-xl overflow-hidden">
 					<div className="flex items-center justify-between px-2.5 py-1.5 border-b border-void-border-2/60">
 						<span className="text-[11px] font-medium text-void-fg-3">Model</span>
 						<button
@@ -219,28 +227,23 @@ const ModelSelectBox = ({ options, featureName, className }: { options: ModelOpt
 						</button>
 					</div>
 
-					<div className="py-1 max-h-[260px] overflow-y-auto">
+					<div className="py-1 max-h-[290px] overflow-y-auto">
 						{options.map(opt => {
 							const isSelected = modelSelectionsEqual(opt.selection, selectedOption.selection)
 							const meta = getCodeenDynamicModelMeta(opt.selection.modelName)
 							const displayName = formatModelDisplayName(opt.selection.modelName)
 							const effortInfo = getEffortInfo(opt)
 							const key = `${opt.selection.providerName}:${opt.selection.modelName}`
-							const showEffortMenu = hoveredEffortModel === key && !!effortInfo
+							const isEffortExpanded = (expandedEffortModel === key || (expandedEffortModel === null && isSelected)) && !!effortInfo
 
 							return (
-								<div
-									key={key}
-									className="relative"
-									onMouseEnter={() => effortInfo && setHoveredEffortModel(key)}
-									onMouseLeave={() => setHoveredEffortModel(curr => curr === key ? null : curr)}
-								>
-									<button
-										type="button"
-										onClick={() => onChangeOption(opt)}
-										className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12px] transition-colors cursor-pointer ${isSelected ? 'bg-void-bg-3/80 text-void-fg-1' : 'text-void-fg-2 hover:bg-void-bg-3/50 hover:text-void-fg-1'}`}
-									>
-										<div className="flex items-center gap-1.5 min-w-0">
+								<div key={key} className="border-b border-void-border-2/30 last:border-b-0">
+									<div className={`w-full flex items-center justify-between gap-1 px-2.5 py-1.5 text-[12px] transition-colors ${isSelected ? 'bg-void-bg-3/80 text-void-fg-1' : 'text-void-fg-2 hover:bg-void-bg-3/50 hover:text-void-fg-1'}`}>
+										<button
+											type="button"
+											onClick={() => onChangeOption(opt)}
+											className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+										>
 											<span className="truncate font-medium">{displayName}</span>
 											{effortInfo && (
 												<span className="text-[10px] text-void-fg-3 shrink-0">{EFFORT_LABELS[effortInfo.current]}</span>
@@ -255,32 +258,46 @@ const ModelSelectBox = ({ options, featureName, className }: { options: ModelOpt
 													<Info size={11} />
 												</span>
 											)}
-										</div>
+										</button>
 										<div className="flex items-center gap-1 shrink-0">
 											{isSelected && !effortInfo && <Check size={12} />}
-											{effortInfo && <ChevronRight size={12} className="text-void-fg-3" />}
+											{effortInfo && (
+												<button
+													type="button"
+													onClick={(e) => {
+														e.stopPropagation()
+														setExpandedEffortModel(curr => (curr === key || (curr === null && isSelected)) ? '__none__' : key)
+													}}
+													title="Choisir le niveau de réflexion"
+													className="p-0.5 rounded text-void-fg-3 hover:text-void-fg-1 hover:bg-void-bg-3 cursor-pointer"
+												>
+													<ChevronRight size={12} className={`transition-transform ${isEffortExpanded ? 'rotate-90' : ''}`} />
+												</button>
+											)}
 										</div>
-									</button>
+									</div>
 
-									{showEffortMenu && effortInfo && (
-										<div className="absolute left-full top-0 ml-1 z-50 min-w-[140px] rounded-md border border-void-border-2 bg-void-bg-2 shadow-xl py-1">
-											<div className="px-2.5 py-1 text-[10px] font-medium text-void-fg-3 border-b border-void-border-2/60 flex items-center justify-between">
-												<span>Thinking effort</span>
+									{isEffortExpanded && effortInfo && (
+										<div className="px-2.5 pb-2 pt-1 bg-void-bg-1/50">
+											<div className="text-[9px] uppercase tracking-wider text-void-fg-3 mb-1">Thinking effort</div>
+											<div className="flex flex-wrap gap-1">
+												{effortInfo.values.map(val => {
+													const checked = isSelected && effortInfo.current === val
+													return (
+														<button
+															key={val}
+															type="button"
+															onClick={(e) => { e.stopPropagation(); onSelectEffort(opt, val) }}
+															className={`px-2 py-0.5 rounded text-[10px] border transition-colors cursor-pointer ${checked
+																? 'bg-void-bg-3 text-void-fg-1 border-void-fg-2 font-medium'
+																: 'bg-void-bg-2 text-void-fg-3 border-void-border-2/70 hover:text-void-fg-1 hover:border-void-border-1'
+															}`}
+														>
+															{EFFORT_LABELS[val]}
+														</button>
+													)
+												})}
 											</div>
-											{effortInfo.values.map(val => {
-												const checked = isSelected && effortInfo.current === val
-												return (
-													<button
-														key={val}
-														type="button"
-														onClick={(e) => { e.stopPropagation(); onSelectEffort(opt, val) }}
-														className={`w-full flex items-center justify-between px-2.5 py-1.5 text-[11px] transition-colors cursor-pointer ${checked ? 'text-void-fg-1 bg-void-bg-3/70 font-medium' : 'text-void-fg-2 hover:bg-void-bg-3/50 hover:text-void-fg-1'}`}
-													>
-														<span>{EFFORT_LABELS[val]}</span>
-														{checked && <Check size={11} />}
-													</button>
-												)
-											})}
 										</div>
 									)}
 								</div>
