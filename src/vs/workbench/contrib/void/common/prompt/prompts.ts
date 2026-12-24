@@ -573,7 +573,7 @@ ${workspaceFolders.join('\n') || 'NO FOLDERS OPEN'}
 	}
 
 	if (mode === 'agent') {
-		details.push('ACT IMMEDIATELY: Keep your internal `<think>` brief (under ~400 words). Never design full files or full game/app code inside `<think>`. Immediately call `todo_list` or create the first file, then write one small module per turn until ALL files are created, tested, and verified.')
+		details.push('INTERLEAVED THINKING — ACT IMMEDIATELY: Never design an entire multi-file project inside a single `<think>`. Decide only the next concrete action (`todo_list` or the first file/command), call the tool immediately, observe the result, and only then think about the next step.')
 		details.push('ALWAYS use tools (edit, terminal, etc) to take actions and implement changes. For example, if you would like to edit a file, you MUST use a tool.')
 		details.push('NEVER stop after merely announcing a step (e.g. "I will now check...", "Let me run...") without actually calling a tool. Whenever you intend to inspect, edit, or run something, emit the tool call in the same turn.')
 		details.push('3-FAILURE RULE: If the same command or approach fails 3 times in a row, STOP repeating it, diagnose the root cause, and switch to a different strategy.')

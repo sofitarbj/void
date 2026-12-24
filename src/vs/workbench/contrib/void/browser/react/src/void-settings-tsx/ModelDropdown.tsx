@@ -4,15 +4,14 @@
  *--------------------------------------------------------------------------------------*/
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { FeatureName, featureNames, isFeatureNameDisabled, ModelSelection, modelSelectionsEqual, ProviderName, providerNames, SettingsOfProvider } from '../../../../../../../workbench/contrib/void/common/voidSettingsTypes.js'
-import { useSettingsState, useRefreshModelState, useAccessor } from '../util/services.js'
-import { _VoidSelectBox, VoidCustomDropdownBox } from '../util/inputs.js'
-import { SelectBox } from '../../../../../../../base/browser/ui/selectBox/selectBox.js'
-import { IconWarning } from '../sidebar-tsx/SidebarChat.js'
-import { VOID_OPEN_SETTINGS_ACTION_ID, VOID_TOGGLE_SETTINGS_ACTION_ID } from '../../../voidSettingsPane.js'
+import { CODEEN_MANAGED_ONLY_MODE, CodeenQuotaState, FeatureName, isFeatureNameDisabled, modelSelectionsEqual, ThinkingEffort } from '../../../../../../../workbench/contrib/void/common/voidSettingsTypes.js'
+import { getCodeenDynamicModelMeta, getModelCapabilities } from '../../../../../../../workbench/contrib/void/common/modelCapabilities.js'
+import { useSettingsState, useAccessor } from '../util/services.js'
+import { VOID_OPEN_SETTINGS_ACTION_ID } from '../../../voidSettingsPane.js'
 import { modelFilterOfFeatureName, ModelOption } from '../../../../../../../workbench/contrib/void/common/voidSettingsService.js'
 import { WarningBox } from './WarningBox.js'
 import ErrorBoundary from '../sidebar-tsx/ErrorBoundary.js'
+import { ChevronDown, ChevronRight, Check, Info, RefreshCw, Gauge } from 'lucide-react'
 
 const optionsEqual = (m1: ModelOption[], m2: ModelOption[]) => {
 	if (m1.length !== m2.length) return false
@@ -22,12 +21,19 @@ const optionsEqual = (m1: ModelOption[], m2: ModelOption[]) => {
 	return true
 }
 
+const EFFORT_LABELS: Record<ThinkingEffort, string> = {
+	low: 'Low',
+	medium: 'Medium',
+	high: 'High',
+	xhigh: 'Extra High',
+}
+
 const formatModelDisplayName = (modelName: string): string => {
+	const meta = getCodeenDynamicModelMeta(modelName)
+	if (meta?.display_name) return meta.display_name
 	const trimmed = modelName.trim()
-	// Strip long Fireworks / cloud registry prefixes like `accounts/fireworks/models/<id>`
 	const accountsMatch = trimmed.match(/^accounts\/[^/]+\/models\/(.+)$/i)
 	if (accountsMatch?.[1]) return accountsMatch[1]
-	// Strip multi-segment path prefixes (e.g. `providers/org/models/<id>` or `models/<id>`)
 	if (trimmed.includes('/')) {
 		const segments = trimmed.split('/').filter(Boolean)
 		if (segments.length >= 3) return segments[segments.length - 1]
@@ -36,30 +42,257 @@ const formatModelDisplayName = (modelName: string): string => {
 	return trimmed
 }
 
+const formatResetCountdown = (iso: string | undefined): string => {
+	if (!iso) return ''
+	const ms = new Date(iso).getTime() - Date.now()
+	if (Number.isNaN(ms) || ms <= 0) return 'bientôt'
+	const totalMin = Math.ceil(ms / 60_000)
+	const h = Math.floor(totalMin / 60)
+	const m = totalMin % 60
+	if (h >= 24) {
+		const d = Math.floor(h / 24)
+		return `${d}j ${h % 24}h`
+	}
+	return h > 0 ? `${h}h ${m}m` : `${m}m`
+}
+
+const QuotaBar = ({ label, pct, resetAt, isLimiting }: { label: string; pct: number; resetAt: string; isLimiting: boolean }) => {
+	const clamped = Math.max(0, Math.min(100, pct))
+	const barColor = clamped <= 15 ? 'bg-red-500' : clamped <= 35 ? 'bg-amber-400' : 'bg-void-fg-2'
+	return (
+		<div className="space-y-1">
+			<div className="flex items-center justify-between text-[10px] text-void-fg-3">
+				<span className={isLimiting ? 'text-void-fg-1 font-medium' : ''}>{label}</span>
+				<span>{clamped}% · {formatResetCountdown(resetAt)}</span>
+			</div>
+			<div className="h-1.5 w-full rounded-full bg-void-bg-3 overflow-hidden">
+				<div className={`h-full rounded-full transition-all duration-300 ${barColor}`} style={{ width: `${clamped}%` }} />
+			</div>
+		</div>
+	)
+}
+
+const CodeenQuotaSection = ({ quota }: { quota: CodeenQuotaState | null | undefined }) => {
+	const [open, setOpen] = useState(false)
+	if (!quota) {
+		return (
+			<div className="flex items-center justify-between px-2.5 py-1.5 text-[11px] text-void-fg-3 border-t border-void-border-2/60">
+				<span className="flex items-center gap-1.5">
+					<Gauge size={12} className="opacity-70" />
+					Codeen Cloud
+				</span>
+				<span className="text-[10px] opacity-70">Actif</span>
+			</div>
+		)
+	}
+	return (
+		<div className="border-t border-void-border-2/60">
+			<button
+				type="button"
+				onClick={(e) => { e.stopPropagation(); setOpen(v => !v) }}
+				className="w-full flex items-center justify-between px-2.5 py-1.5 text-[11px] text-void-fg-2 hover:bg-void-bg-3/60 transition-colors cursor-pointer"
+			>
+				<span className="flex items-center gap-1.5">
+					<Gauge size={12} />
+					View Usage
+				</span>
+				<span className="flex items-center gap-1 text-[10px] text-void-fg-3">
+					{quota.effective_remaining_pct}%
+					<ChevronRight size={11} className={`transition-transform ${open ? 'rotate-90' : ''}`} />
+				</span>
+			</button>
+			{open && (
+				<div className="px-2.5 pb-2 pt-1 space-y-2 bg-void-bg-1/40">
+					<div className="text-[10px] text-void-fg-3 font-medium">{quota.plan_name}</div>
+					<QuotaBar
+						label={quota.short_window.label || '5h'}
+						pct={quota.short_window.remaining_pct}
+						resetAt={quota.short_window.reset_at}
+						isLimiting={quota.limiting_window === 'short'}
+					/>
+					<QuotaBar
+						label={quota.long_window.label || '7j'}
+						pct={quota.long_window.remaining_pct}
+						resetAt={quota.long_window.reset_at}
+						isLimiting={quota.limiting_window === 'long'}
+					/>
+				</div>
+			)}
+		</div>
+	)
+}
+
 const ModelSelectBox = ({ options, featureName, className }: { options: ModelOption[], featureName: FeatureName, className: string }) => {
 	const accessor = useAccessor()
 	const voidSettingsService = accessor.get('IVoidSettingsService')
+	const settingsState = useSettingsState()
 
-	const selection = voidSettingsService.state.modelSelectionOfFeature[featureName]
-	const selectedOption = (selection ? voidSettingsService.state._modelOptions.find(v => modelSelectionsEqual(v.selection, selection)) : undefined) ?? options[0]
+	const [isOpen, setIsOpen] = useState(false)
+	const [isRefreshing, setIsRefreshing] = useState(false)
+	const [hoveredEffortModel, setHoveredEffortModel] = useState<string | null>(null)
+	const containerRef = useRef<HTMLDivElement>(null)
+
+	const selection = settingsState.modelSelectionOfFeature[featureName]
+	const selectedOption = (selection ? settingsState._modelOptions.find(v => modelSelectionsEqual(v.selection, selection)) : undefined) ?? options[0]
+
+	const getEffortInfo = useCallback((opt: ModelOption) => {
+		const caps = getModelCapabilities(opt.selection.providerName, opt.selection.modelName, settingsState.overridesOfModel)
+		const slider = caps.reasoningCapabilities ? caps.reasoningCapabilities.reasoningSlider : undefined
+		if (!slider || slider.type !== 'effort_slider') return null
+		const values = slider.values.filter((v): v is ThinkingEffort => v === 'low' || v === 'medium' || v === 'high' || v === 'xhigh')
+		if (values.length === 0) return null
+		const saved = settingsState.optionsOfModelSelection[featureName]?.[opt.selection.providerName]?.[opt.selection.modelName]?.reasoningEffort
+		const current = (saved && values.includes(saved as ThinkingEffort) ? saved : slider.default) as ThinkingEffort
+		return { values, current }
+	}, [featureName, settingsState.optionsOfModelSelection, settingsState.overridesOfModel])
 
 	const onChangeOption = useCallback((newOption: ModelOption) => {
 		voidSettingsService.setModelSelectionOfFeature(featureName, newOption.selection)
+		setIsOpen(false)
+		setHoveredEffortModel(null)
 	}, [voidSettingsService, featureName])
+
+	const onSelectEffort = useCallback((opt: ModelOption, effort: ThinkingEffort) => {
+		voidSettingsService.setModelSelectionOfFeature(featureName, opt.selection)
+		voidSettingsService.setOptionsOfModelSelection(featureName, opt.selection.providerName, opt.selection.modelName, {
+			reasoningEnabled: true,
+			reasoningEffort: effort,
+		})
+		setIsOpen(false)
+		setHoveredEffortModel(null)
+	}, [voidSettingsService, featureName])
+
+	const handleRefresh = useCallback(async (e: React.MouseEvent) => {
+		e.stopPropagation()
+		if (isRefreshing) return
+		setIsRefreshing(true)
+		try {
+			await voidSettingsService.refreshCodeenGateway()
+		} finally {
+			setIsRefreshing(false)
+		}
+	}, [isRefreshing, voidSettingsService])
+
+	useEffect(() => {
+		if (!isOpen) return
+		const onDocClick = (ev: MouseEvent) => {
+			if (containerRef.current && !containerRef.current.contains(ev.target as Node)) {
+				setIsOpen(false)
+				setHoveredEffortModel(null)
+			}
+		}
+		document.addEventListener('mousedown', onDocClick)
+		return () => document.removeEventListener('mousedown', onDocClick)
+	}, [isOpen])
 
 	if (!selectedOption) return null
 
-	return <VoidCustomDropdownBox
-		options={options}
-		selectedOption={selectedOption}
-		onChangeOption={onChangeOption}
-		getOptionDisplayName={(option) => formatModelDisplayName(option.selection.modelName)}
-		getOptionDropdownName={(option) => formatModelDisplayName(option.selection.modelName)}
-		getOptionDropdownDetail={(option) => option.selection.providerName}
-		getOptionsEqual={(a, b) => optionsEqual([a], [b])}
-		className={className}
-		matchInputWidth={false}
-	/>
+	const activeEffort = getEffortInfo(selectedOption)
+	const activeLabel = formatModelDisplayName(selectedOption.selection.modelName)
+
+	return (
+		<div ref={containerRef} className="relative inline-block">
+			<button
+				type="button"
+				onClick={() => setIsOpen(v => !v)}
+				className={`flex items-center gap-1.5 cursor-pointer select-none ${className}`}
+				title={activeEffort ? `${activeLabel} · Thinking effort: ${EFFORT_LABELS[activeEffort.current]}` : activeLabel}
+			>
+				<span className="truncate max-w-[160px]">{activeLabel}</span>
+				{activeEffort && (
+					<span className="text-[10px] text-void-fg-3 font-normal">{EFFORT_LABELS[activeEffort.current]}</span>
+				)}
+				<ChevronDown size={11} className={`opacity-70 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+			</button>
+
+			{isOpen && (
+				<div className="absolute bottom-full left-0 mb-1.5 z-50 min-w-[235px] max-w-[290px] rounded-md border border-void-border-2 bg-void-bg-2 shadow-xl overflow-visible">
+					<div className="flex items-center justify-between px-2.5 py-1.5 border-b border-void-border-2/60">
+						<span className="text-[11px] font-medium text-void-fg-3">Model</span>
+						<button
+							type="button"
+							onClick={handleRefresh}
+							title="Rafraîchir le catalogue serveur"
+							className="p-0.5 rounded text-void-fg-3 hover:text-void-fg-1 hover:bg-void-bg-3/70 transition-colors cursor-pointer"
+						>
+							<RefreshCw size={12} className={isRefreshing ? 'animate-spin' : ''} />
+						</button>
+					</div>
+
+					<div className="py-1 max-h-[260px] overflow-y-auto">
+						{options.map(opt => {
+							const isSelected = modelSelectionsEqual(opt.selection, selectedOption.selection)
+							const meta = getCodeenDynamicModelMeta(opt.selection.modelName)
+							const displayName = formatModelDisplayName(opt.selection.modelName)
+							const effortInfo = getEffortInfo(opt)
+							const key = `${opt.selection.providerName}:${opt.selection.modelName}`
+							const showEffortMenu = hoveredEffortModel === key && !!effortInfo
+
+							return (
+								<div
+									key={key}
+									className="relative"
+									onMouseEnter={() => effortInfo && setHoveredEffortModel(key)}
+									onMouseLeave={() => setHoveredEffortModel(curr => curr === key ? null : curr)}
+								>
+									<button
+										type="button"
+										onClick={() => onChangeOption(opt)}
+										className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12px] transition-colors cursor-pointer ${isSelected ? 'bg-void-bg-3/80 text-void-fg-1' : 'text-void-fg-2 hover:bg-void-bg-3/50 hover:text-void-fg-1'}`}
+									>
+										<div className="flex items-center gap-1.5 min-w-0">
+											<span className="truncate font-medium">{displayName}</span>
+											{effortInfo && (
+												<span className="text-[10px] text-void-fg-3 shrink-0">{EFFORT_LABELS[effortInfo.current]}</span>
+											)}
+											{meta?.badge && (
+												<span className="text-[9px] px-1 py-0.5 rounded bg-void-bg-3 text-void-fg-2 border border-void-border-2/60 shrink-0">
+													{meta.badge}
+												</span>
+											)}
+											{meta?.description && (
+												<span title={meta.description} className="text-void-fg-3 hover:text-void-fg-1 shrink-0">
+													<Info size={11} />
+												</span>
+											)}
+										</div>
+										<div className="flex items-center gap-1 shrink-0">
+											{isSelected && !effortInfo && <Check size={12} />}
+											{effortInfo && <ChevronRight size={12} className="text-void-fg-3" />}
+										</div>
+									</button>
+
+									{showEffortMenu && effortInfo && (
+										<div className="absolute left-full top-0 ml-1 z-50 min-w-[140px] rounded-md border border-void-border-2 bg-void-bg-2 shadow-xl py-1">
+											<div className="px-2.5 py-1 text-[10px] font-medium text-void-fg-3 border-b border-void-border-2/60 flex items-center justify-between">
+												<span>Thinking effort</span>
+											</div>
+											{effortInfo.values.map(val => {
+												const checked = isSelected && effortInfo.current === val
+												return (
+													<button
+														key={val}
+														type="button"
+														onClick={(e) => { e.stopPropagation(); onSelectEffort(opt, val) }}
+														className={`w-full flex items-center justify-between px-2.5 py-1.5 text-[11px] transition-colors cursor-pointer ${checked ? 'text-void-fg-1 bg-void-bg-3/70 font-medium' : 'text-void-fg-2 hover:bg-void-bg-3/50 hover:text-void-fg-1'}`}
+													>
+														<span>{EFFORT_LABELS[val]}</span>
+														{checked && <Check size={11} />}
+													</button>
+												)
+											})}
+										</div>
+									)}
+								</div>
+							)
+						})}
+					</div>
+
+					<CodeenQuotaSection quota={settingsState.globalSettings.codeenQuota} />
+				</div>
+			)}
+		</div>
+	)
 }
 
 
@@ -70,22 +303,27 @@ const MemoizedModelDropdown = ({ featureName, className }: { featureName: Featur
 
 	const { filter, emptyMessage } = modelFilterOfFeatureName[featureName]
 
-	useEffect(() => {
-		const oldOptions = oldOptionsRef.current
-		const newOptions = settingsState._modelOptions.filter((o) => filter(o.selection, { chatMode: settingsState.globalSettings.chatMode, overridesOfModel: settingsState.overridesOfModel }))
-
-		if (!optionsEqual(oldOptions, newOptions)) {
-			setMemoizedOptions(newOptions)
+	const filtered = useMemo(() => {
+		const base = settingsState._modelOptions.filter((o) => filter(o.selection, { chatMode: settingsState.globalSettings.chatMode, overridesOfModel: settingsState.overridesOfModel }))
+		if (CODEEN_MANAGED_ONLY_MODE) {
+			const codeenOnly = base.filter(o => o.selection.providerName === 'codeen')
+			if (codeenOnly.length > 0) return codeenOnly
 		}
-		oldOptionsRef.current = newOptions
+		return base
 	}, [settingsState._modelOptions, settingsState.globalSettings.chatMode, settingsState.overridesOfModel, filter])
 
-	if (memoizedOptions.length === 0) { // Pretty sure this will never be reached unless filter is enabled
+	useEffect(() => {
+		if (!optionsEqual(oldOptionsRef.current, filtered)) {
+			setMemoizedOptions(filtered)
+			oldOptionsRef.current = filtered
+		}
+	}, [filtered])
+
+	if (memoizedOptions.length === 0) {
 		return <WarningBox text={emptyMessage?.message || 'No models available'} />
 	}
 
 	return <ModelSelectBox featureName={featureName} options={memoizedOptions} className={className} />
-
 }
 
 export const ModelDropdown = ({ featureName, className }: { featureName: FeatureName, className: string }) => {
@@ -95,7 +333,6 @@ export const ModelDropdown = ({ featureName, className }: { featureName: Feature
 	const commandService = accessor.get('ICommandService')
 
 	const openSettings = () => { commandService.executeCommand(VOID_OPEN_SETTINGS_ACTION_ID); };
-
 
 	const { emptyMessage } = modelFilterOfFeatureName[featureName]
 

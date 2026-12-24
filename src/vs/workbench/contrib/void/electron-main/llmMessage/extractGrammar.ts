@@ -13,11 +13,31 @@ import { ChatMode } from '../../common/voidSettingsTypes.js'
 
 // =============== reasoning ===============
 
-export const detectThinkLoop = (reasoning: string, maxChars = 32_000): string | null => {
+const EFFORT_THINK_CHAR_LIMITS: Record<string, number> = {
+	low: 10_000,
+	medium: 28_000,
+	high: 55_000,
+	xhigh: 100_000,
+}
+
+export const detectThinkLoop = (reasoning: string, maxCharsOrEffort?: number | string): string | null => {
 	if (!reasoning) return null
+	const maxChars = typeof maxCharsOrEffort === 'number'
+		? maxCharsOrEffort
+		: (EFFORT_THINK_CHAR_LIMITS[(maxCharsOrEffort ?? 'medium').toLowerCase()] ?? 28_000)
+
 	if (reasoning.length > maxChars) {
 		return `Reasoning exceeded ${maxChars} characters and was stopped to prevent an infinite loop.`
 	}
+
+	// Detect indecision/oscillation loops (e.g. repeated Wait / Actually / Let's try without calling a tool)
+	if (reasoning.length > 4_000) {
+		const indecisionMatches = reasoning.match(/\b(?:wait,|actually,|let's try|hmm,|on second thought)\b/gi)
+		if (indecisionMatches && indecisionMatches.length >= 10) {
+			return `Indecision loop detected (${indecisionMatches.length} self-corrections without acting) and stopped.`
+		}
+	}
+
 	const chunks = reasoning.split(/(?:\r?\n)+|(?<=[.!?])\s+/)
 	const counts = new Map<string, number>()
 	for (const raw of chunks) {

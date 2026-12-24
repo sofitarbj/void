@@ -3,7 +3,7 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------*/
 
-import { FeatureName, ModelSelectionOptions, OverridesOfModel, ProviderName } from './voidSettingsTypes.js';
+import { CodeenDynamicModelMeta, FeatureName, ModelSelectionOptions, OverridesOfModel, ProviderName } from './voidSettingsTypes.js';
 
 
 
@@ -1666,7 +1666,7 @@ const codeenModelOptions = {
 			canTurnOffReasoning: true,
 			canIOReasoning: true,
 			openSourceThinkTags: ['<think>', '</think>'],
-			reasoningSlider: { type: 'effort_slider', values: ['low', 'medium', 'high'], default: 'medium' },
+			reasoningSlider: { type: 'effort_slider', values: ['low', 'medium', 'high', 'xhigh'], default: 'medium' },
 		},
 	},
 	'codeen-free': {
@@ -1677,7 +1677,13 @@ const codeenModelOptions = {
 		supportsFIM: false,
 		supportsSystemMessage: 'system-role',
 		specialToolFormat: 'openai-style',
-		reasoningCapabilities: { supportsReasoning: true, canTurnOffReasoning: false, canIOReasoning: true, openSourceThinkTags: ['<think>', '</think>'] },
+		reasoningCapabilities: {
+			supportsReasoning: true,
+			canTurnOffReasoning: true,
+			canIOReasoning: true,
+			openSourceThinkTags: ['<think>', '</think>'],
+			reasoningSlider: { type: 'effort_slider', values: ['low', 'medium', 'high', 'xhigh'], default: 'medium' },
+		},
 	},
 	'auto': {
 		contextWindow: 12_288,
@@ -1692,7 +1698,7 @@ const codeenModelOptions = {
 			canTurnOffReasoning: true,
 			canIOReasoning: true,
 			openSourceThinkTags: ['<think>', '</think>'],
-			reasoningSlider: { type: 'effort_slider', values: ['low', 'medium', 'high'], default: 'medium' },
+			reasoningSlider: { type: 'effort_slider', values: ['low', 'medium', 'high', 'xhigh'], default: 'medium' },
 		},
 	},
 } as const satisfies { [s: string]: VoidStaticModelInfo }
@@ -1935,6 +1941,53 @@ const modelSettingsOfProvider: { [providerName in ProviderName]: VoidStaticProvi
 } as const
 
 
+// ---------------- Dynamic Codeen Gateway Model Registry ----------------
+
+let _codeenDynamicModels: Record<string, CodeenDynamicModelMeta> = {}
+
+export const setCodeenDynamicModels = (models: Record<string, CodeenDynamicModelMeta> | undefined) => {
+	_codeenDynamicModels = models ? { ...models } : {}
+}
+
+export const getCodeenDynamicModelMeta = (modelName: string): CodeenDynamicModelMeta | undefined => {
+	if (!modelName) return undefined
+	const direct = _codeenDynamicModels[modelName]
+	if (direct) return direct
+	const lower = modelName.toLowerCase()
+	for (const key in _codeenDynamicModels) {
+		if (key.toLowerCase() === lower) return _codeenDynamicModels[key]
+	}
+	return undefined
+}
+
+const buildCodeenDynamicModelInfo = (meta: CodeenDynamicModelMeta): VoidStaticModelInfo => {
+	const supportsReasoning = meta.supports_reasoning ?? false
+	const efforts = (meta.reasoning_efforts && meta.reasoning_efforts.length > 0)
+		? meta.reasoning_efforts
+		: (supportsReasoning ? ['low', 'medium', 'high', 'xhigh'] as const : undefined)
+	const defaultEffort = meta.default_effort ?? (efforts ? (efforts.includes('medium') ? 'medium' : efforts[0]) : undefined)
+
+	return {
+		contextWindow: meta.context_window && meta.context_window > 0 ? meta.context_window : 128_000,
+		reservedOutputTokenSpace: meta.max_output_tokens && meta.max_output_tokens > 0 ? meta.max_output_tokens : 4_096,
+		cost: { input: 0, output: 0 },
+		downloadable: false,
+		supportsFIM: false,
+		supportsSystemMessage: 'system-role',
+		specialToolFormat: (meta.supports_tools === false) ? undefined : 'openai-style',
+		reasoningCapabilities: supportsReasoning
+			? {
+				supportsReasoning: true,
+				canTurnOffReasoning: true,
+				canIOReasoning: true,
+				openSourceThinkTags: ['<think>', '</think>'],
+				...(efforts && defaultEffort ? { reasoningSlider: { type: 'effort_slider' as const, values: [...efforts], default: defaultEffort } } : {}),
+			}
+			: false,
+	}
+}
+
+
 // ---------------- exports ----------------
 
 // returns the capabilities and the adjusted modelName if it was a fallback
@@ -1953,6 +2006,15 @@ export const getModelCapabilities = (
 
 	// Get any override settings for this model
 	const overrides = overridesOfModel?.[providerName]?.[modelName];
+
+	// Prefer live server metadata for Codeen Gateway models when available
+	if (providerName === 'codeen') {
+		const dynamicMeta = getCodeenDynamicModelMeta(modelName)
+		if (dynamicMeta) {
+			const dynamicInfo = buildCodeenDynamicModelInfo(dynamicMeta)
+			return { ...dynamicInfo, ...overrides, modelName, recognizedModelName: dynamicMeta.id, isUnrecognizedModel: false }
+		}
+	}
 
 	// search model options object directly first
 	for (const modelName_ in modelOptions) {

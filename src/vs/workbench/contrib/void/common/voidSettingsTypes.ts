@@ -483,6 +483,46 @@ export type ChatMode = 'agent' | 'gather' | 'normal'
 
 export type ExecutionMode = 'restricted' | 'free'
 
+export const CODEEN_MANAGED_ONLY_MODE = true
+
+export type ThinkingEffort = 'low' | 'medium' | 'high' | 'xhigh'
+
+export type CodeenDynamicModelMeta = {
+	id: string;
+	display_name: string;
+	description?: string;
+	badge?: string | null;
+	tier?: string;
+	order?: number;
+	enabled?: boolean;
+	context_window?: number;
+	max_output_tokens?: number;
+	supports_tools?: boolean;
+	supports_vision?: boolean;
+	supports_reasoning?: boolean;
+	reasoning_efforts?: ThinkingEffort[];
+	default_effort?: ThinkingEffort;
+	credit_multiplier?: number;
+}
+
+export type CodeenQuotaWindow = {
+	label: string;
+	duration_seconds: number;
+	used_credits: number;
+	limit_credits: number;
+	remaining_pct: number;
+	reset_at: string;
+}
+
+export type CodeenQuotaState = {
+	plan_name: string;
+	effective_remaining_pct: number;
+	limiting_window: 'short' | 'long' | string;
+	short_window: CodeenQuotaWindow;
+	long_window: CodeenQuotaWindow;
+	updated_at: number;
+}
+
 
 export type GlobalSettings = {
 	autoRefreshModels: boolean;
@@ -503,6 +543,11 @@ export type GlobalSettings = {
 	autoAcceptLLMChanges: boolean;
 	/** Selected local speech-to-text model. The model binary is managed separately. */
 	localVoiceModelId: LocalVoiceModelId | null;
+	/** Codeen Managed Gateway V1 state */
+	codeenDeviceId?: string;
+	codeenDeviceToken?: string;
+	codeenDynamicModels?: Record<string, CodeenDynamicModelMeta>;
+	codeenQuota?: CodeenQuotaState | null;
 }
 
 export const defaultGlobalSettings: GlobalSettings = {
@@ -523,6 +568,10 @@ export const defaultGlobalSettings: GlobalSettings = {
 	disableSystemMessage: false,
 	autoAcceptLLMChanges: false,
 	localVoiceModelId: null,
+	codeenDeviceId: undefined,
+	codeenDeviceToken: undefined,
+	codeenDynamicModels: {},
+	codeenQuota: null,
 }
 
 export type GlobalSettingName = keyof GlobalSettings

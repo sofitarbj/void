@@ -1211,12 +1211,33 @@ class ChatThreadService extends Disposable implements IChatThreadService {
 				// llm res error
 				else if (llmRes.type === 'llmError') {
 					const errMsg = llmRes.error?.message ?? ''
-					// Auto-retry once on [THINK_LIMIT] with a concise nudge instead of failing on the user
+					// Do NOT blindly retry on server-side quota exhaustion (HTTP 429 quota_exceeded)
+					if (errMsg.includes('[QUOTA_EXCEEDED]')) {
+						const { error } = llmRes
+						const { displayContentSoFar, reasoningSoFar, toolCallSoFar } = this.streamState[threadId].llmInfo
+						this._addMessageToThread(threadId, { role: 'assistant', displayContent: displayContentSoFar, reasoning: reasoningSoFar, anthropicReasoning: null })
+						if (toolCallSoFar) this._addMessageToThread(threadId, { role: 'interrupted_streaming_tool', name: toolCallSoFar.name, mcpServerName: this._computeMCPServerOfToolName(toolCallSoFar.name) })
+						this._setStreamState(threadId, { isRunning: undefined, error })
+						this._addUserCheckpoint({ threadId })
+						return
+					}
+					// Auto-retry once on [THINK_LIMIT] preserving a concise excerpt of decisions made
 					if (errMsg.includes('[THINK_LIMIT]') && thinkRetryCount < 1) {
 						thinkRetryCount += 1
+						const excerptMatch = errMsg.match(/\[THINK_EXCERPT\]([\s\S]*?)\[\/THINK_EXCERPT\]/)
+						const excerpt = excerptMatch?.[1]?.trim()
+						const nudge = excerpt
+							? `Your reasoning reached the limit before calling a tool. Based on your own decisions below, do NOT re-plan—immediately call todo_list or your first tool now:\n\n${excerpt}`
+							: 'Your reasoning was cut off before calling a tool. Keep thinking under 300 words and immediately call todo_list or create the first file now.'
+						// Step down reasoning effort by one notch on compatible non-Anthropic providers
+						if (modelSelection && modelSelection.providerName !== 'anthropic' && modelSelectionOptions?.reasoningEffort) {
+							const stepDown: Record<string, string> = { xhigh: 'high', high: 'medium', medium: 'low', low: 'low' }
+							const nextEffort = stepDown[modelSelectionOptions.reasoningEffort.toLowerCase()] ?? 'low'
+							modelSelectionOptions = { ...modelSelectionOptions, reasoningEffort: nextEffort }
+						}
 						this._addMessageToThread(threadId, {
 							role: 'user',
-							content: 'Your reasoning was cut off before calling a tool. Keep thinking under 300 words and immediately call todo_list or create the first file now.',
+							content: nudge,
 							displayContent: '',
 							selections: null,
 							state: defaultMessageState,

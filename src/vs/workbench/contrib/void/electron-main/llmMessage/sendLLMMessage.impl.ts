@@ -83,7 +83,17 @@ const formatOpenAIError = (error: unknown, providerName: ProviderName): string =
 	const title = displayInfoOfProviderName(providerName).title
 	if (error instanceof OpenAI.APIError) {
 		if (error.status === 401) return invalidApiKeyMessage(providerName)
-		if (error.status === 429) return `${title}: Rate limit or quota exceeded (HTTP 429). Please wait a moment and try again.`
+		if (error.status === 429) {
+			const bodyErr = (error as any)?.error?.error ?? (error as any)?.error ?? {}
+			if (bodyErr?.code === 'quota_exceeded') {
+				const winLabel = bodyErr.window === 'long' ? 'hebdomadaire (7j)' : 'courte (5h)'
+				const resetInfo = bodyErr.reset_at ? ` Recharge prévue : ${bodyErr.reset_at}.` : ''
+				const fallbackModels: string[] = Array.isArray(bodyErr.fallback_models) ? bodyErr.fallback_models : []
+				const fallbackInfo = fallbackModels.length > 0 ? ` Modèle de secours suggéré : ${fallbackModels.join(', ')}.` : ''
+				return `[QUOTA_EXCEEDED] Limite ${winLabel} atteinte.${bodyErr.message ? ` ${bodyErr.message}` : ''}${resetInfo}${fallbackInfo}`
+			}
+			return `${title}: Rate limit or quota exceeded (HTTP 429). Please wait a moment and try again.`
+		}
 		if (error.status === 502 || error.status === 503 || error.status === 504) {
 			return `${title}: Server temporarily unavailable (HTTP ${error.status}). The model may be cold-starting; please retry in a few seconds.`
 		}
@@ -464,7 +474,7 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 					toolCall: !primaryTool?.name ? undefined : { name: primaryTool.name, rawParams: {}, isDone: false, doneParams: [], id: primaryTool.id },
 				})
 
-				// anti-think-loop guard
+				// anti-think-loop guard (adaptive to selected reasoningEffort)
 				const reasoningToCheck = fullReasoningSoFar || (
 					manuallyParseReasoning && openSourceThinkTags && fullTextSoFar.includes(openSourceThinkTags[0]) && !fullTextSoFar.includes(openSourceThinkTags[1])
 						? fullTextSoFar.slice(fullTextSoFar.indexOf(openSourceThinkTags[0]) + openSourceThinkTags[0].length)
@@ -472,7 +482,10 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 				)
 				if (reasoningToCheck.length - lastThinkLoopCheckLen >= 500) {
 					lastThinkLoopCheckLen = reasoningToCheck.length
-					const loopReason = detectThinkLoop(reasoningToCheck)
+					const activeEffort = reasoningInfo?.type === 'effort_slider_value'
+						? reasoningInfo.reasoningEffort
+						: (modelSelectionOptions?.reasoningEffort ?? 'medium')
+					const loopReason = detectThinkLoop(reasoningToCheck, activeEffort)
 					if (loopReason) {
 						thinkLoopNotice = loopReason
 						abortController.abort()
@@ -484,7 +497,9 @@ const _sendOpenAICompatibleChat = async ({ messages, onText, onFinalMessage, onE
 			}
 			if (thinkLoopNotice) {
 				if (!fullTextSoFar && !toolCallsByIndex.size) {
-					onError({ message: `[THINK_LIMIT] ${thinkLoopNotice} Tip: switch to incremental file-by-file creation or retry.`, fullError: null })
+					const tailExcerpt = (fullReasoningSoFar || '').slice(-1200).trim()
+					const excerptBlock = tailExcerpt ? `\n[THINK_EXCERPT]${tailExcerpt}[/THINK_EXCERPT]` : ''
+					onError({ message: `[THINK_LIMIT] ${thinkLoopNotice} Tip: switch to incremental file-by-file creation or retry.${excerptBlock}`, fullError: null })
 					return
 				}
 				const finalText = fullTextSoFar

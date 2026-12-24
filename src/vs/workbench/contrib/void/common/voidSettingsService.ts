@@ -6,14 +6,15 @@
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { deepClone } from '../../../../base/common/objects.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
 import { IEncryptionService } from '../../../../platform/encryption/common/encryptionService.js';
 import { registerSingleton, InstantiationType } from '../../../../platform/instantiation/common/extensions.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IMetricsService } from './metricsService.js';
-import { defaultProviderSettings, getModelCapabilities, ModelOverrides } from './modelCapabilities.js';
+import { defaultProviderSettings, getModelCapabilities, ModelOverrides, setCodeenDynamicModels } from './modelCapabilities.js';
 import { VOID_SETTINGS_STORAGE_KEY } from './storageKeys.js';
-import { defaultSettingsOfProvider, FeatureName, ProviderName, ModelSelectionOfFeature, SettingsOfProvider, SettingName, providerNames, ModelSelection, modelSelectionsEqual, featureNames, VoidStatefulModelInfo, GlobalSettings, GlobalSettingName, defaultGlobalSettings, ModelSelectionOptions, OptionsOfModelSelection, ChatMode, OverridesOfModel, defaultOverridesOfModel, MCPUserStateOfName as MCPUserStateOfName, MCPUserState } from './voidSettingsTypes.js';
+import { CodeenDynamicModelMeta, CodeenQuotaState, defaultSettingsOfProvider, FeatureName, ProviderName, ModelSelectionOfFeature, SettingsOfProvider, SettingName, providerNames, ModelSelection, modelSelectionsEqual, featureNames, VoidStatefulModelInfo, GlobalSettings, GlobalSettingName, defaultGlobalSettings, ModelSelectionOptions, OptionsOfModelSelection, ChatMode, OverridesOfModel, defaultOverridesOfModel, MCPUserStateOfName as MCPUserStateOfName, MCPUserState } from './voidSettingsTypes.js';
 
 
 // name is the name in the dropdown
@@ -79,6 +80,9 @@ export interface IVoidSettingsService {
 	addMCPUserStateOfNames(userStateOfName: MCPUserStateOfName): Promise<void>;
 	removeMCPUserStateOfNames(serverNames: string[]): Promise<void>;
 	setMCPServerState(serverName: string, state: MCPUserState): Promise<void>;
+
+	refreshCodeenGateway(): Promise<void>;
+	updateCodeenQuotaFromHeaders(headers: { remainingPct?: number; shortPct?: number; longPct?: number; resetAt?: string; limiting?: string }): void;
 }
 
 
@@ -405,12 +409,33 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 		}
 
 		this.state = readS
+		// Restore cached Codeen dynamic model metadata immediately for fast startup
+		if (this.state.globalSettings.codeenDynamicModels) {
+			setCodeenDynamicModels(this.state.globalSettings.codeenDynamicModels)
+		}
+		// Ensure stable per-machine device_id exists for V1 Managed Gateway auth
+		if (!this.state.globalSettings.codeenDeviceId) {
+			this.state = {
+				...this.state,
+				globalSettings: {
+					...this.state.globalSettings,
+					codeenDeviceId: generateUuid(),
+				},
+			}
+		}
 		this.state = _stateWithMergedDefaultModels(this.state)
 		this.state = _validatedModelState(this.state);
 
 
 		this._resolver();
 		this._onDidChangeState.fire();
+
+		// Fire-and-forget initial sync + periodic refresh every 15 minutes
+		void this.refreshCodeenGateway()
+		const refreshHandle = setInterval(() => {
+			void this.refreshCodeenGateway()
+		}, 15 * 60 * 1000)
+		this._register({ dispose: () => clearInterval(refreshHandle) })
 
 	}
 
@@ -677,6 +702,186 @@ class VoidSettingsService extends Disposable implements IVoidSettingsService {
 		}
 		await this._setMCPUserStateOfName(newMCPServerStates)
 		this._metricsService.capture('Update MCP Server State', { serverName, state });
+	}
+
+	private _isRefreshingCodeenGateway = false
+
+	refreshCodeenGateway = async (): Promise<void> => {
+		if (this._isRefreshingCodeenGateway) return
+		this._isRefreshingCodeenGateway = true
+		try {
+			const codeenConfig = this.state.settingsOfProvider.codeen
+			const baseEndpoint = (codeenConfig.endpoint || defaultProviderSettings.codeen.endpoint)
+				.replace(/\/chat\/completions\/?$/i, '')
+				.replace(/\/+$/, '')
+
+			let deviceId = this.state.globalSettings.codeenDeviceId
+			if (!deviceId) {
+				deviceId = generateUuid()
+			}
+			let deviceToken = this.state.globalSettings.codeenDeviceToken
+			let stateChanged = deviceId !== this.state.globalSettings.codeenDeviceId
+
+			// 1. Optional V1 device registration (falls back silently to built-in apiKey if 404/offline)
+			if (!deviceToken) {
+				try {
+					const authRes = await fetch(`${baseEndpoint}/auth/device`, {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({
+							device_id: deviceId,
+							app_version: '1.5.0',
+							os: typeof process !== 'undefined' ? process.platform : 'unknown',
+							arch: typeof process !== 'undefined' ? process.arch : 'unknown',
+						}),
+					})
+					if (authRes.ok) {
+						const authData = await authRes.json() as { token?: string }
+						if (authData?.token && typeof authData.token === 'string') {
+							deviceToken = authData.token
+							stateChanged = true
+						}
+					}
+				} catch {
+					// Server V1 /auth/device not deployed yet or offline — continue with fallback apiKey
+				}
+			}
+
+			const bearerToken = deviceToken || codeenConfig.apiKey || defaultProviderSettings.codeen.apiKey
+			const headers: Record<string, string> = bearerToken ? { 'Authorization': `Bearer ${bearerToken}` } : {}
+
+			// 2. Dynamic catalog sync (GET /v1/models)
+			let nextDynamicModels = this.state.globalSettings.codeenDynamicModels ?? {}
+			let nextCodeenModels: VoidStatefulModelInfo[] | undefined
+			try {
+				const modelsRes = await fetch(`${baseEndpoint}/models`, { method: 'GET', headers })
+				if (modelsRes.ok) {
+					const payload = await modelsRes.json() as { data?: Array<{ id?: string; codeen?: Partial<CodeenDynamicModelMeta> }> }
+					const items = Array.isArray(payload?.data) ? payload.data : []
+					const parsedMeta: Record<string, CodeenDynamicModelMeta> = {}
+					const orderedList: Array<{ id: string; order: number }> = []
+
+					for (const item of items) {
+						const id = item?.id?.trim()
+						if (!id) continue
+						const meta = item?.codeen
+						if (meta && meta.enabled === false) continue
+						const fullMeta: CodeenDynamicModelMeta = {
+							id,
+							display_name: meta?.display_name || id,
+							description: meta?.description,
+							badge: meta?.badge ?? null,
+							tier: meta?.tier,
+							order: typeof meta?.order === 'number' ? meta.order : 999,
+							enabled: true,
+							context_window: meta?.context_window,
+							max_output_tokens: meta?.max_output_tokens,
+							supports_tools: meta?.supports_tools,
+							supports_vision: meta?.supports_vision,
+							supports_reasoning: meta?.supports_reasoning,
+							reasoning_efforts: meta?.reasoning_efforts,
+							default_effort: meta?.default_effort,
+							credit_multiplier: meta?.credit_multiplier,
+						}
+						parsedMeta[id] = fullMeta
+						orderedList.push({ id, order: fullMeta.order ?? 999 })
+					}
+
+					if (orderedList.length > 0) {
+						orderedList.sort((a, b) => a.order - b.order)
+						nextDynamicModels = parsedMeta
+						setCodeenDynamicModels(parsedMeta)
+						nextCodeenModels = orderedList.map(m => ({ modelName: m.id, type: 'autodetected' as const, isHidden: false }))
+						stateChanged = true
+					}
+				}
+			} catch {
+				// Keep cached catalog when offline
+			}
+
+			// 3. Usage / double-window quota sync (GET /v1/usage)
+			let nextQuota: CodeenQuotaState | null | undefined = this.state.globalSettings.codeenQuota
+			try {
+				const usageRes = await fetch(`${baseEndpoint}/usage`, { method: 'GET', headers })
+				if (usageRes.ok) {
+					const usageData = await usageRes.json() as Partial<CodeenQuotaState>
+					if (usageData && typeof usageData.effective_remaining_pct === 'number' && usageData.short_window && usageData.long_window) {
+						nextQuota = {
+							plan_name: usageData.plan_name || 'Codeen Free',
+							effective_remaining_pct: usageData.effective_remaining_pct,
+							limiting_window: usageData.limiting_window || 'short',
+							short_window: usageData.short_window,
+							long_window: usageData.long_window,
+							updated_at: Date.now(),
+						}
+						stateChanged = true
+					}
+				}
+			} catch {
+				// Server V1 /usage not deployed yet or offline
+			}
+
+			if (stateChanged) {
+				const nextSettingsOfProvider: SettingsOfProvider = (nextCodeenModels || deviceToken)
+					? {
+						...this.state.settingsOfProvider,
+						codeen: {
+							...this.state.settingsOfProvider.codeen,
+							...(nextCodeenModels ? { models: nextCodeenModels } : {}),
+							...(deviceToken ? { apiKey: deviceToken } : {}),
+						},
+					}
+					: this.state.settingsOfProvider
+
+				const nextState: VoidSettingsState = {
+					...this.state,
+					settingsOfProvider: nextSettingsOfProvider,
+					globalSettings: {
+						...this.state.globalSettings,
+						codeenDeviceId: deviceId,
+						codeenDeviceToken: deviceToken,
+						codeenDynamicModels: nextDynamicModels,
+						codeenQuota: nextQuota,
+					},
+				}
+				this.state = _validatedModelState(nextState)
+				await this._storeState()
+				this._onDidChangeState.fire()
+			}
+		} finally {
+			this._isRefreshingCodeenGateway = false
+		}
+	}
+
+	updateCodeenQuotaFromHeaders = (headers: { remainingPct?: number; shortPct?: number; longPct?: number; resetAt?: string; limiting?: string }) => {
+		const current = this.state.globalSettings.codeenQuota
+		if (!current) return
+		const shortPct = typeof headers.shortPct === 'number' ? headers.shortPct : current.short_window.remaining_pct
+		const longPct = typeof headers.longPct === 'number' ? headers.longPct : current.long_window.remaining_pct
+		const effectivePct = typeof headers.remainingPct === 'number' ? headers.remainingPct : Math.min(shortPct, longPct)
+		const updated: CodeenQuotaState = {
+			...current,
+			effective_remaining_pct: effectivePct,
+			limiting_window: headers.limiting ?? current.limiting_window,
+			short_window: {
+				...current.short_window,
+				remaining_pct: shortPct,
+				reset_at: headers.resetAt ?? current.short_window.reset_at,
+			},
+			long_window: {
+				...current.long_window,
+				remaining_pct: longPct,
+			},
+			updated_at: Date.now(),
+		}
+		this.state = {
+			...this.state,
+			globalSettings: {
+				...this.state.globalSettings,
+				codeenQuota: updated,
+			},
+		}
+		this._onDidChangeState.fire()
 	}
 
 }

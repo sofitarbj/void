@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------*/
 
 import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react'; // Added useRef import just in case it was missed, though likely already present
-import { ProviderName, SettingName, displayInfoOfSettingName, providerNames, VoidStatefulModelInfo, customSettingNamesOfProvider, RefreshableProviderName, refreshableProviderNames, displayInfoOfProviderName, nonlocalProviderNames, localProviderNames, ollamaProviderNames, mlxProviderNames, appleProviderNames, otherLocalProviderNames, GlobalSettingName, featureNames, displayInfoOfFeatureName, isProviderNameDisabled, FeatureName, hasDownloadButtonsOnModelsProviderNames, subTextMdOfProviderName } from '../../../../common/voidSettingsTypes.js'
+import { CODEEN_MANAGED_ONLY_MODE, ProviderName, SettingName, displayInfoOfSettingName, providerNames, VoidStatefulModelInfo, customSettingNamesOfProvider, RefreshableProviderName, refreshableProviderNames, displayInfoOfProviderName, nonlocalProviderNames, localProviderNames, ollamaProviderNames, mlxProviderNames, appleProviderNames, otherLocalProviderNames, GlobalSettingName, featureNames, displayInfoOfFeatureName, isProviderNameDisabled, FeatureName, hasDownloadButtonsOnModelsProviderNames, subTextMdOfProviderName } from '../../../../common/voidSettingsTypes.js'
 import ErrorBoundary from '../sidebar-tsx/ErrorBoundary.js'
 import { VoidButtonBgDarken, VoidCustomDropdownBox, VoidInputBox2, VoidSimpleInputBox, VoidSwitch } from '../util/inputs.js'
 import { useAccessor, useIsDark, useIsOptedOut, useRefreshModelListener, useRefreshModelState, useSettingsState } from '../util/services.js'
@@ -1273,15 +1273,17 @@ export const Settings = () => {
 	const [searchQuery, setSearchQuery] = useState('');
 
 	const navItems: { tab: Tab; label: string; icon: any }[] = [
-		{ tab: 'models', label: 'Models & Routing', icon: Sliders },
+		{ tab: 'models', label: CODEEN_MANAGED_ONLY_MODE ? 'Codeen Cloud & Quotas' : 'Models & Routing', icon: Sliders },
 		{ tab: 'voice', label: 'Local Voice (Whisper)', icon: Mic },
-		{ tab: 'ollama', label: 'Ollama Engine', icon: Cpu },
-		...(os === 'mac' ? ([
-			{ tab: 'mlx' as const, label: 'MLX Apple Silicon', icon: Cpu },
-			{ tab: 'apple' as const, label: 'Apple Intelligence', icon: Cpu },
+		...(!CODEEN_MANAGED_ONLY_MODE ? ([
+			{ tab: 'ollama' as const, label: 'Ollama Engine', icon: Cpu },
+			...(os === 'mac' ? ([
+				{ tab: 'mlx' as const, label: 'MLX Apple Silicon', icon: Cpu },
+				{ tab: 'apple' as const, label: 'Apple Intelligence', icon: Cpu },
+			]) : []),
+			{ tab: 'localOther' as const, label: 'Local (Other Engines)', icon: Terminal },
+			{ tab: 'providers' as const, label: 'Providers & API Keys', icon: Key },
 		]) : []),
-		{ tab: 'localOther', label: 'Local (Other Engines)', icon: Terminal },
-		{ tab: 'providers', label: 'Providers & API Keys', icon: Key },
 		{ tab: 'featureOptions', label: 'Agent Autonomy & Features', icon: Shield },
 		{ tab: 'mcp', label: 'MCP Servers', icon: Database },
 		{ tab: 'general', label: 'General & Backups', icon: Settings2 },
@@ -1487,12 +1489,81 @@ export const Settings = () => {
 							{/* Models section (formerly FeaturesTab) */}
 							<div className={shouldShowTab('models') ? `` : 'hidden'}>
 								<ErrorBoundary>
-									<h2 className={`text-2xl font-semibold mb-2 text-text-primary`}>Models</h2>
-									<ModelDump />
-									<div className='w-full h-[1px] my-4 bg-border-hairline' />
-									<AutoDetectLocalModelsToggle />
-									<div className='w-full h-[1px] my-4 bg-border-hairline' />
-									<p className='text-text-muted text-sm mb-4'>Per-provider setup and refresh are under <strong>Ollama</strong>, <strong>MLX</strong>, and <strong>Apple</strong> in the sidebar.</p>
+									{CODEEN_MANAGED_ONLY_MODE ? (
+										<div className='space-y-4'>
+											<div className='flex items-center justify-between'>
+												<div>
+													<h2 className={`text-2xl font-semibold text-text-primary`}>Codeen Cloud &amp; Quotas</h2>
+													<p className='text-xs text-text-muted mt-0.5'>Catalogue de modèles et quotas pilotés en direct depuis la passerelle Codeen.</p>
+												</div>
+												<VoidButtonBgDarken
+													className='px-3 py-1.5 text-xs rounded border border-void-border-2'
+													onClick={() => { void voidSettingsService.refreshCodeenGateway() }}
+												>
+													Rafraîchir le catalogue
+												</VoidButtonBgDarken>
+											</div>
+
+											{settingsState.globalSettings.codeenQuota ? (
+												<div className='rounded-md border border-void-border-2 bg-void-bg-2 p-4 space-y-3'>
+													<div className='flex items-center justify-between'>
+														<span className='text-sm font-medium text-void-fg-1'>{settingsState.globalSettings.codeenQuota.plan_name}</span>
+														<span className='text-xs text-void-fg-3'>{settingsState.globalSettings.codeenQuota.effective_remaining_pct}% restant</span>
+													</div>
+													<div className='space-y-2'>
+														<div>
+															<div className='flex justify-between text-[11px] text-void-fg-3 mb-1'>
+																<span>Fenêtre courte ({settingsState.globalSettings.codeenQuota.short_window.label || '5h'})</span>
+																<span>{settingsState.globalSettings.codeenQuota.short_window.remaining_pct}%</span>
+															</div>
+															<div className='h-2 w-full rounded-full bg-void-bg-3 overflow-hidden'>
+																<div className='h-full rounded-full bg-void-fg-2 transition-all' style={{ width: `${Math.max(0, Math.min(100, settingsState.globalSettings.codeenQuota.short_window.remaining_pct))}%` }} />
+															</div>
+														</div>
+														<div>
+															<div className='flex justify-between text-[11px] text-void-fg-3 mb-1'>
+																<span>Fenêtre hebdomadaire ({settingsState.globalSettings.codeenQuota.long_window.label || '7j'})</span>
+																<span>{settingsState.globalSettings.codeenQuota.long_window.remaining_pct}%</span>
+															</div>
+															<div className='h-2 w-full rounded-full bg-void-bg-3 overflow-hidden'>
+																<div className='h-full rounded-full bg-void-fg-2 transition-all' style={{ width: `${Math.max(0, Math.min(100, settingsState.globalSettings.codeenQuota.long_window.remaining_pct))}%` }} />
+															</div>
+														</div>
+													</div>
+												</div>
+											) : (
+												<div className='rounded-md border border-void-border-2 bg-void-bg-2 p-3 text-xs text-void-fg-3'>
+													Passerelle connectée. Les jauges de quota (5h / 7j) s&apos;afficheront automatiquement dès que le serveur V1 expose <code>/v1/usage</code>.
+												</div>
+											)}
+
+											<div className='rounded-md border border-void-border-2 bg-void-bg-2 p-4 space-y-2'>
+												<div className='text-xs font-medium text-void-fg-2'>Identifiant machine (support)</div>
+												<div className='flex items-center justify-between gap-2'>
+													<code className='text-[11px] text-void-fg-3 truncate'>{settingsState.globalSettings.codeenDeviceId || '—'}</code>
+													{settingsState.globalSettings.codeenDeviceId && (
+														<VoidButtonBgDarken
+															className='px-2 py-1 text-[11px] rounded border border-void-border-2 shrink-0'
+															onClick={() => { navigator.clipboard?.writeText(settingsState.globalSettings.codeenDeviceId || '') }}
+														>
+															Copier
+														</VoidButtonBgDarken>
+													)}
+												</div>
+											</div>
+
+											<ModelDump filteredProviders={['codeen']} />
+										</div>
+									) : (
+										<>
+											<h2 className={`text-2xl font-semibold mb-2 text-text-primary`}>Models</h2>
+											<ModelDump />
+											<div className='w-full h-[1px] my-4 bg-border-hairline' />
+											<AutoDetectLocalModelsToggle />
+											<div className='w-full h-[1px] my-4 bg-border-hairline' />
+											<p className='text-text-muted text-sm mb-4'>Per-provider setup and refresh are under <strong>Ollama</strong>, <strong>MLX</strong>, and <strong>Apple</strong> in the sidebar.</p>
+										</>
+									)}
 								</ErrorBoundary>
 							</div>
 
@@ -1502,6 +1573,7 @@ export const Settings = () => {
 								</ErrorBoundary>
 							</div>
 
+							{!CODEEN_MANAGED_ONLY_MODE && (
 							<div className={shouldShowTab('ollama') ? `` : 'hidden'}>
 								<ErrorBoundary>
 									<LocalProviderSection
@@ -1514,8 +1586,9 @@ export const Settings = () => {
 									/>
 								</ErrorBoundary>
 							</div>
+							)}
 
-							{os === 'mac' && (
+							{!CODEEN_MANAGED_ONLY_MODE && os === 'mac' && (
 								<div className={shouldShowTab('mlx') ? `` : 'hidden'}>
 									<ErrorBoundary>
 										<LocalProviderSection
@@ -1531,7 +1604,7 @@ export const Settings = () => {
 								</div>
 							)}
 
-							{os === 'mac' && (
+							{!CODEEN_MANAGED_ONLY_MODE && os === 'mac' && (
 								<div className={shouldShowTab('apple') ? `` : 'hidden'}>
 									<ErrorBoundary>
 										<LocalProviderSection
@@ -1547,6 +1620,7 @@ export const Settings = () => {
 								</div>
 							)}
 
+							{!CODEEN_MANAGED_ONLY_MODE && (
 							<div className={shouldShowTab('localOther') ? `` : 'hidden'}>
 								<ErrorBoundary>
 									<LocalProviderSection
@@ -1558,8 +1632,10 @@ export const Settings = () => {
 									/>
 								</ErrorBoundary>
 							</div>
+							)}
 
 							{/* Main Providers section */}
+							{!CODEEN_MANAGED_ONLY_MODE && (
 							<div className={shouldShowTab('providers') ? `` : 'hidden'}>
 								<ErrorBoundary>
 									<h2 className={`text-3xl mb-2`}>Main Providers</h2>
@@ -1568,6 +1644,7 @@ export const Settings = () => {
 									<VoidProviderSettings providerNames={nonlocalProviderNames} />
 								</ErrorBoundary>
 							</div>
+							)}
 
 							{/* Feature Options section */}
 							<div className={shouldShowTab('featureOptions') ? `` : 'hidden'}>
